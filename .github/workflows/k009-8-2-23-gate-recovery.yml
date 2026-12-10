@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 756493e70b5088deba4bb1e90581b8a149651a30
+          ref: 27fea186fcc56155fb1f66b86b742a83d5d0b88a
           persist-credentials: false
       - name: Verify exact donor and sequential core patches
         run: |
@@ -54,7 +54,7 @@ jobs:
           git apply --index --check "$p"
           git apply --index "$p"
           p=../patches/K009.8.2.23/0020-ufs-gate-failure-recovery.patch
-          test "$(git hash-object "$p")" = 3b33d695c5698e0a853770a50933956f2f024e0a
+          test "$(git hash-object "$p")" = aaefbbe4ae2b9785873cec84255b7cd898d8795f
           git apply --index --check "$p"
           git apply --index "$p"
           git diff --cached --check
@@ -88,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 756493e70b5088deba4bb1e90581b8a149651a30
+          ref: 27fea186fcc56155fb1f66b86b742a83d5d0b88a
           persist-credentials: false
       - name: Verify exact host source and sequential patches
         run: |
