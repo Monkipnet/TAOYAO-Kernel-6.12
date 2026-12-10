@@ -1,0 +1,88 @@
+{
+  "stage": "K009.8.2.11",
+  "candidate": "K009.1.6",
+  "donor": {
+    "repo": "Meddax/taoyao-kernel-6.12",
+    "commit": "3a368eee1e16fc9193cb7c29ddf35577b4849959"
+  },
+  "baseline": {
+    "release": "6.12.96-taoyao-K009.1.5",
+    "build_run": 48527380265,
+    "acceptance_run": 48533266080
+  },
+  "patches": [
+    {
+      "path": "patches/K009.8.1.10/0001-dwc3-msm-conditional-nop-phy.patch",
+      "ref": "3eed453fd1ff300d2e8a221414fa46e2727704d8",
+      "git_blob": "fd92a41a0d543dcaa6d2479a2a06a5027fd2147c"
+    },
+    {
+      "path": "patches/K009.8.1.11/0002-ipa-vidc-taoyao-pas-softdep.patch",
+      "ref": "3eed453fd1ff300d2e8a221414fa46e2727704d8",
+      "git_blob": "df83f674e08c52c37fc83731fbf343af0be51d72"
+    },
+    {
+      "path": "patches/K009.8.1.11/0003-ipa-taoyao-smmu-softdep.patch",
+      "ref": "3eed453fd1ff300d2e8a221414fa46e2727704d8",
+      "git_blob": "35fffc0bfd172cd6597d283c81ac4f73da797ff7"
+    },
+    {
+      "path": "patches/K009.8.1.11/0004-adreno-taoyao-governor-softdep.patch",
+      "ref": "3eed453fd1ff300d2e8a221414fa46e2727704d8",
+      "git_blob": "1e7f53180aacea841333225e3c70b76012b76474"
+    },
+    {
+      "path": "patches/K009.8.2.4/0005-hwkm-v1-readiness-and-secret-errors.patch",
+      "ref": "8706a2b1378f75e5a45cc2ffa1ac21b2c080db70",
+      "git_blob": "341c06fda00e44ffafa071f9b5d9495162c0e313"
+    },
+    {
+      "path": "patches/K009.8.2.6/0006-hwkm-v1-programming-cleanup.patch",
+      "ref": "ad07876f1c4e5b10c95360d011d17b3baa859e11",
+      "git_blob": "89cafbfa6fa3f1aff0f9f4099fb1b0133a339071"
+    },
+    {
+      "path": "patches/K009.8.2.7/0007-blk-crypto-invalidate-failed-idle-replacement.patch",
+      "ref": "04c6be6fdd429aead1176b6db55946552577b9cf",
+      "git_blob": "d245c9b78fe071299a9050ffbe03bf93cf437d79"
+    },
+    {
+      "path": "patches/K009.8.2.8/0008-ufs-checked-key-reprogramming.patch",
+      "ref": "208ef361784ae4573a97d9312c83a44b54035f92",
+      "git_blob": "039c78c200a21476d5a009aad08f66a75c2b844e"
+    },
+    {
+      "path": "patches/K009.8.2.9/0009-ufs-ice-hce-error-propagation.patch",
+      "ref": "dba9af22b46470e212c42b79f658ceae0b89919d",
+      "git_blob": "7b92c6390d35211bc74edcc1c0c135e59bfd351e"
+    },
+    {
+      "path": "patches/K009.8.2.10/0010-ice-bist-readiness-clock-rollback.patch",
+      "ref": "e90eec749f13c1b31be2e46c50154a8e8b5da847",
+      "git_blob": "1552ffbf7fc432a67bae5ba299a2fc8abedac95c"
+    },
+    {
+      "path": "patches/K009.8.2.11/0011-blk-crypto-runtime-pm-errors.patch",
+      "ref": "e661c7d2843f0bc00e9b15bacb89a1e79c1f099e",
+      "git_blob": "79452586244fef1f92393f274a126722432915d0"
+    }
+  ],
+  "review_runs": [
+    48526965685,
+    48528343196,
+    48528988856,
+    48530434605,
+    48535863321,
+    48536642949,
+    48537902386
+  ],
+  "build_authorized": false,
+  "flash_ready": false,
+  "blockers": [
+    "first-use HWKM mapping and TP-key completion, cleanup and readiness",
+    "runtime PM eviction across layered devices and hardware key residual state",
+    "UFS alternate HCE replay, vendor hook registration and EH prepare errors",
+    "integrated exact full series application and tests, ARM64 compile and signing, independent binary acceptance",
+    "original loader text and on-device validation"
+  ]
+}
