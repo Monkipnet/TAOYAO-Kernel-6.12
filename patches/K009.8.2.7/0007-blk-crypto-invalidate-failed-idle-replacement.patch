@@ -1,0 +1,19 @@
+diff --git a/block/blk-crypto-profile.c b/block/blk-crypto-profile.c
+--- a/block/blk-crypto-profile.c
++++ b/block/blk-crypto-profile.c
+@@ -294,6 +294,15 @@
+ 
+ 	err = profile->ll_ops.keyslot_program(profile, key, slot_idx);
+ 	if (err) {
++		/*
++		 * A failed replacement may already have changed the hardware.
++		 * Forget the old cached key while the idle slot is exclusively
++		 * owned under profile->lock.  Keep its idle-list membership.
++		 */
++		if (slot->key) {
++			hlist_del(&slot->hash_node);
++			slot->key = NULL;
++		}
+ 		wake_up(&profile->idle_slots_wait_queue);
+ 		blk_crypto_hw_exit(profile);
+ 		return errno_to_blk_status(err);
