@@ -1,0 +1,30 @@
+diff --git a/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c b/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c
+--- a/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c
++++ b/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c
+@@ -13557,7 +13557,11 @@
+ }
+ module_exit(ipa_module_exit);
+ 
+-MODULE_SOFTDEP("pre: subsys-pil-tz");
++#if defined(CONFIG_MACH_XIAOMI_TAOYAO) && IS_ENABLED(CONFIG_QCOM_Q6V5_PAS)
++MODULE_SOFTDEP("pre: qcom_q6v5_pas");
++#else
++MODULE_SOFTDEP("pre: subsys-pil-tz");
++#endif
+ MODULE_SOFTDEP("pre: qcom-arm-smmu-mod");
+ MODULE_LICENSE("GPL v2");
+ MODULE_DESCRIPTION("IPA HW device driver");
+diff --git a/techpack/video/msm/vidc/msm_v4l2_vidc.c b/techpack/video/msm/vidc/msm_v4l2_vidc.c
+--- a/techpack/video/msm/vidc/msm_v4l2_vidc.c
++++ b/techpack/video/msm/vidc/msm_v4l2_vidc.c
+@@ -1062,5 +1062,9 @@
+ module_init(msm_vidc_init);
+ module_exit(msm_vidc_exit);
+ 
+-MODULE_SOFTDEP("pre: subsys-pil-tz");
++#if defined(CONFIG_MACH_XIAOMI_TAOYAO) && IS_ENABLED(CONFIG_QCOM_Q6V5_PAS)
++MODULE_SOFTDEP("pre: qcom_q6v5_pas");
++#else
++MODULE_SOFTDEP("pre: subsys-pil-tz");
++#endif
+ MODULE_LICENSE("GPL v2");
