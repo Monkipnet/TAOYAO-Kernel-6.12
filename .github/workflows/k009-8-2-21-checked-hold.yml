@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 822e478d649d2af8f1bc9ea604453ddf5798a6ef
+          ref: ad0917f95efcde46e769e7def09706226b1618a1
           persist-credentials: false
       - name: Verify exact donor and sequential core patches
         run: |
@@ -56,7 +56,7 @@ jobs:
           set -euo pipefail
           python3 tools/k009_8_2_19_eh_prepare_test.py review/drivers/ufs/core/ufshcd.c | tee reports/eh-tests.log
           grep -Fx '19 EH host checks PASS; explicit suspended recovery preserved; NOT a hardware safety pass' reports/eh-tests.log
-          python3 tools/k009_8_2_20_clock_rollback_test.py review/drivers/ufs/core/ufshcd.c | tee reports/clock-rollback.log
+          python3 tools/k009_8_2_21_clock_rollback_regression.py review/drivers/ufs/core/ufshcd.c | tee reports/clock-rollback.log
           grep -Fx '8 clock host checks PASS; 1 POST failure characterization; gate/ungate/hold unresolved' reports/clock-rollback.log
           python3 tools/k009_8_2_21_checked_hold_test.py review/drivers/ufs/core/ufshcd.c | tee reports/checked-hold.log
           grep -Fx '18 hold host checks PASS; SCSI admission source-checked; legacy and worker error handling remain HOLD' reports/checked-hold.log
@@ -74,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 822e478d649d2af8f1bc9ea604453ddf5798a6ef
+          ref: ad0917f95efcde46e769e7def09706226b1618a1
           persist-credentials: false
       - name: Verify exact host source and sequential patches
         run: |
