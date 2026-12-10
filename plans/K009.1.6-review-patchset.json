@@ -1,5 +1,5 @@
 {
-  "stage": "K009.8.2.11",
+  "stage": "K009.8.2.12",
   "candidate": "K009.1.6",
   "donor": {
     "repo": "Meddax/taoyao-kernel-6.12",
@@ -65,6 +65,11 @@
       "path": "patches/K009.8.2.11/0011-blk-crypto-runtime-pm-errors.patch",
       "ref": "e661c7d2843f0bc00e9b15bacb89a1e79c1f099e",
       "git_blob": "79452586244fef1f92393f274a126722432915d0"
+    },
+    {
+      "path": "patches/K009.8.2.12/0012-hwkm-first-use-tpkey-readiness.patch",
+      "ref": "afba4ba3fb072fe9d6fc9573adae90c27b5e1587",
+      "git_blob": "0bd0a75e200886bed4a5f2c8b11fc0ad58b5a8df"
     }
   ],
   "review_runs": [
@@ -74,12 +79,13 @@
     48530434605,
     48535863321,
     48536642949,
-    48537902386
+    48537902386,
+    48539949091
   ],
   "build_authorized": false,
   "flash_ready": false,
   "blockers": [
-    "first-use HWKM mapping and TP-key completion, cleanup and readiness",
+    "first-use HWKM review passes in host mocks; actual ICE/TP-key timing, native key format, cross-device/lifetime and readiness remain unverified",
     "runtime PM eviction across layered devices and hardware key residual state",
     "UFS alternate HCE replay, vendor hook registration and EH prepare errors",
     "integrated exact full series application and tests, ARM64 compile and signing, independent binary acceptance",
