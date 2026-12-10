@@ -1,0 +1,52 @@
+name: K009.8.2.14 UFS full-tree lifecycle audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-14-ufs-audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Fetch exact donor commit
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          git init -q kernel
+          git -C kernel remote add origin https://github.com/Meddax/taoyao-kernel-6.12.git
+          git -C kernel fetch --depth=1 --no-tags origin 3a368eee1e16fc9193cb7c29ddf35577b4849959
+          git -C kernel checkout --detach FETCH_HEAD
+          test "$(git -C kernel rev-parse HEAD)" = 3a368eee1e16fc9193cb7c29ddf35577b4849959
+          git -C kernel rev-parse HEAD > reports/source-commit.txt
+          git -C kernel rev-parse 'HEAD^{tree}' > reports/source-tree.txt
+      - name: Enumerate hook references, HCE quirks, PM and ICE lifecycle
+        run: |
+          set -euo pipefail
+          cd kernel
+          scan() {
+            local out="$1" pattern="$2" rc=0
+            shift 2
+            git grep -n -I -E "$pattern" -- "$@" > "../reports/$out" || rc=$?
+            test "$rc" -le 1
+          }
+          scan replay-hook.txt 'android_rvh_ufs_reprogram_all_keys' .
+          scan broken-hce.txt 'UFSHCI_QUIRK_BROKEN_HCE' .
+          scan replay-callers.txt 'blk_crypto_reprogram_all_keys\(' .
+          scan hwkm-callers.txt 'qcom_hwkm_(program_key|invalidate_key|derive_raw_secret_platform)\(' .
+          scan hce-pm.txt 'ufshcd_hba_enable\(|ufshcd_vops_resume\(|ufshcd_err_handling_(un)?prepare\(|ufshcd_rpm_get_sync\(' drivers/ufs
+          scan qcom-lifecycle.txt 'qcom_ice_(enable|resume|suspend)\(|reset_in_progress|ufs_qcom_advertise_quirks|ufs_qcom_ice_(enable|resume|suspend)\(' drivers/ufs drivers/soc/qcom/ice.c
+          scan ufs-hook-macros.txt 'register_trace.*ufs|unregister_trace.*ufs|DECLARE_RESTRICTED_HOOK\(android_rvh_ufs_reprogram_all_keys' drivers include techpack
+          git hash-object drivers/ufs/core/ufshcd.c drivers/ufs/host/ufs-qcom.c drivers/ufs/core/ufshcd-crypto.c > ../reports/source-blobs.txt
+          wc -l ../reports/*.txt > ../reports/line-counts.txt
+          touch ../reports/audit.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.14-ufs-full-tree-audit-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
