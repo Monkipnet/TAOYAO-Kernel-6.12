@@ -1,0 +1,157 @@
+name: K009.8.2.25 Qualcomm partial ICC QoS review
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-25-partial-qos.yml'
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 07712cd4095e8c08689809ab0c392329eeb3379f
+          persist-credentials: false
+      - name: Verify exact donor and sequential core patches
+        run: |
+          set -euo pipefail
+          mkdir -p review/drivers/ufs/core reports
+          cd review
+          git init -q
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/core/ufshcd.c -o drivers/ufs/core/ufshcd.c
+          test "$(git hash-object drivers/ufs/core/ufshcd.c)" = 4ecab2e4e586dd152db411d06a7e287c94f305a8
+          git add .
+          git -c user.name=CI -c user.email=ci@example.invalid commit -qm baseline
+          p=../patches/K009.8.2.8/0008-ufs-checked-key-reprogramming.patch
+          test "$(git hash-object "$p")" = 039c78c200a21476d5a009aad08f66a75c2b844e
+          git apply --include=drivers/ufs/core/ufshcd.c --index --check "$p"
+          git apply --include=drivers/ufs/core/ufshcd.c --index "$p"
+          p=../patches/K009.8.2.9/0009-ufs-ice-hce-error-propagation.patch
+          test "$(git hash-object "$p")" = 7b92c6390d35211bc74edcc1c0c135e59bfd351e
+          git apply --include=drivers/ufs/core/ufshcd.c --index --check "$p"
+          git apply --include=drivers/ufs/core/ufshcd.c --index "$p"
+          test "$(git hash-object drivers/ufs/core/ufshcd.c)" = aaf7de3820980438c35c87b1c1dd222e6b791083
+          cp drivers/ufs/core/ufshcd.c ../pre-eh-ufshcd.c
+          p=../patches/K009.8.2.19/0016-ufs-eh-checked-preparation.patch
+          test "$(git hash-object "$p")" = f6ad920679992896d11d896bd007c9ed4ea7786f
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p=../patches/K009.8.2.20/0017-ufs-core-clock-rollback-state.patch
+          test "$(git hash-object "$p")" = f7eae788eb8caa62c47d43db7c0e080543a6b214
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p=../patches/K009.8.2.21/0018-ufs-checked-hold-scsi-admission.patch
+          test "$(git hash-object "$p")" = dcd02fe127cd5b3fb503a6a6719d9ee7bc819c9d
+          git apply --index --check "$p"
+          git apply --index "$p"
+          cp drivers/ufs/core/ufshcd.c ../pre-ungate-ufshcd.c
+          p=../patches/K009.8.2.22/0019-ufs-ungate-hpm-error-state.patch
+          test "$(git hash-object "$p")" = d62900b6738328abdcd775c734c0aea12e022da6
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p=../patches/K009.8.2.23/0020-ufs-gate-failure-recovery.patch
+          test "$(git hash-object "$p")" = aaefbbe4ae2b9785873cec84255b7cd898d8795f
+          git apply --index --check "$p"
+          git apply --index "$p"
+          git diff --cached --check
+          git hash-object drivers/ufs/core/ufshcd.c > ../reports/patched-blob.txt
+          touch ../reports/patch-apply.pass
+      - name: Execute exact patched functions with host mocks
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_19_eh_prepare_test.py review/drivers/ufs/core/ufshcd.c | tee reports/eh-tests.log
+          grep -Fx '19 EH host checks PASS; explicit suspended recovery preserved; NOT a hardware safety pass' reports/eh-tests.log
+          python3 tools/k009_8_2_21_clock_rollback_regression.py pre-ungate-ufshcd.c | tee reports/clock-rollback.log
+          grep -Fx '8 clock host checks PASS; 1 POST failure characterization; gate/ungate/hold unresolved' reports/clock-rollback.log
+          python3 tools/k009_8_2_21_checked_hold_test.py review/drivers/ufs/core/ufshcd.c | tee reports/checked-hold.log
+          grep -Fx '18 hold host checks PASS; SCSI admission source-checked; legacy and worker error handling remain HOLD' reports/checked-hold.log
+          python3 tools/k009_8_2_22_ungate_test.py review/drivers/ufs/core/ufshcd.c | tee reports/ungate.log
+          grep -Fx '18 ungate HPM resume and integrated hold host checks PASS; legacy and gate remain HOLD' reports/ungate.log
+          python3 tools/k009_8_2_23_gate_recovery_test.py review/drivers/ufs/core/ufshcd.c | tee reports/gate-recovery.log
+          grep -Fx '18 gate recovery and release host checks PASS; vendor rollback and legacy hold remain HOLD' reports/gate-recovery.log
+          printf '%s\n' 'Gate failures schedule one ordered ungate recovery, with no hardware success claimed.' 'Legacy void hold, persistent ungate failure, PM suspend LPM caller, vendor POST_CHANGE and physical resource balance remain HOLD.' 'Queue model is sequential with injected arrival, not a concurrency proof.' > reports/limitations.txt
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.25-core-regression-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
+  qcom-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 07712cd4095e8c08689809ab0c392329eeb3379f
+          persist-credentials: false
+      - name: Verify exact host source and sequential patches
+        run: |
+          set -euo pipefail
+          mkdir -p review/drivers/ufs/host reports
+          cd review
+          git init -q
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/host/ufs-qcom.c -o drivers/ufs/host/ufs-qcom.c
+          test "$(git hash-object drivers/ufs/host/ufs-qcom.c)" = f2c443d79d09eeb5ae4e1a19b2d4cc30e294aabf
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/host/ufs-qcom.h -o drivers/ufs/host/ufs-qcom.h
+          test "$(git hash-object drivers/ufs/host/ufs-qcom.h)" = bc6db5915d70ee15882983064b575641d9a71c85
+          git add .
+          git -c user.name=CI -c user.email=ci@example.invalid commit -qm baseline
+          p=../patches/K009.8.2.9/0009-ufs-ice-hce-error-propagation.patch
+          test "$(git hash-object "$p")" = 7b92c6390d35211bc74edcc1c0c135e59bfd351e
+          git apply --include=drivers/ufs/host/ufs-qcom.c --index --check "$p"
+          git apply --include=drivers/ufs/host/ufs-qcom.c --index "$p"
+          test "$(git hash-object drivers/ufs/host/ufs-qcom.c)" = 985937d812c91af39315bb830b67dd2f45555741
+          p=../patches/K009.8.2.15/0013-ufs-required-hwkm-probe-errors.patch
+          test "$(git hash-object "$p")" = 33a1b1d572d50e64eceea2710776534f8026e315
+          git apply --index --check "$p"
+          git apply --index "$p"
+          test "$(git hash-object drivers/ufs/host/ufs-qcom.c)" = f7ac8bc2f3eb9d465882b9c85a3d9ece7f75aaf2
+          p=../patches/K009.8.2.17/0014-ufs-qcom-pre-clock-errors.patch
+          test "$(git hash-object "$p")" = 07b2a4aef8d65545fbfc75d0812a194efb79a50b
+          git apply --index --check "$p"
+          git apply --index "$p"
+          test "$(git hash-object drivers/ufs/host/ufs-qcom.c)" = 4372d8619ecd33981ef4747a3ae24943004bba71
+          p=../patches/K009.8.2.18/0015-ufs-qcom-regulator-state-resume-errors.patch
+          test "$(git hash-object "$p")" = 55e9cf70a7b8893ae5f52c8926201e1c1d7aeb32
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p=../patches/K009.8.2.24/0021-ufs-qcom-icc-qos-transition-errors.patch
+          test "$(git hash-object "$p")" = fde374c2cfeedea5d880672cdc4c911c69cb98ef
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p=../patches/K009.8.2.25/0022-ufs-qcom-partial-icc-qos-recovery.patch
+          test "$(git hash-object "$p")" = 2b1ccaea21533e949cd62c774f4cb99582cf2f26
+          git apply --index --check "$p"
+          git apply --index "$p"
+          git diff --cached --check
+          git hash-object drivers/ufs/host/ufs-qcom.h > ../reports/patched-header.txt
+          git hash-object drivers/ufs/host/ufs-qcom.c > ../reports/patched-blob.txt
+          touch ../reports/patch-apply.pass
+      - name: Exercise exact probe functions with host mocks
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_15_crypto_probe_test.py review/drivers/ufs/host/ufs-qcom.c | tee reports/probe-tests.log
+          grep -Fx '13 crypto probe host checks PASS; no hardware or kernel compilation' reports/probe-tests.log
+          python3 tools/k009_8_2_17_qcom_clock_test.py review/drivers/ufs/host/ufs-qcom.c | tee reports/clock-tests.log
+          grep -Fx '7 Qualcomm clock helper host checks PASS; callback wiring source-checked; no hardware or kernel compilation' reports/clock-tests.log
+          python3 tools/k009_8_2_18_regulator_test.py review/drivers/ufs/host/ufs-qcom.c | tee reports/regulator-tests.log
+          grep -Fx '12 regulator and resume host checks PASS; no hardware or kernel compilation' reports/regulator-tests.log
+          python3 tools/k009_8_2_25_qcom_transition_regression.py review/drivers/ufs/host/ufs-qcom.c | tee reports/qcom-transition.log
+          grep -Fx '15 Qualcomm transition host checks PASS; PHY provider rollback and concurrency remain HOLD' reports/qcom-transition.log
+          python3 tools/k009_8_2_25_partial_qos_test.py review/drivers/ufs/host/ufs-qcom.c review/drivers/ufs/host/ufs-qcom.h | tee reports/partial-qos.log
+          grep -Fx '12 partial ICC QoS host checks PASS; provider rollback and hotplug concurrency remain HOLD' reports/partial-qos.log
+          printf '%s\n' 'ICC mutex serializes driver pairs; cached DDR vote describes accepted request not physical state.' 'QoS dirty flag preserves retry obligation, not a concurrency proof. Offline CPU handling, partial frequency boost retry, and physical provider rollback remain HOLD.' 'Private Qualcomm structures extended; full ARM64 build and module ABI verification pending.' > reports/limitations.txt
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.25-qcom-partial-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
