@@ -174,65 +174,15 @@ diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
  
  static void __ufshcd_release(struct ufs_hba *hba)
  {
-@@ -2070,32 +2093,32 @@
- 	}
- }
+@@ -2081,7 +2104,7 @@
  
--static void __ufshcd_release(struct ufs_hba *hba)
--{
--	lockdep_assert_held(&hba->clk_gating.lock);
--
--	if (!ufshcd_is_clkgating_allowed(hba))
--		return;
--
--	hba->clk_gating.active_reqs--;
--
--	if (hba->clk_gating.active_reqs || hba->clk_gating.is_suspended ||
--	    !hba->clk_gating.is_initialized ||
+ 	if (hba->clk_gating.active_reqs || hba->clk_gating.is_suspended ||
+ 	    !hba->clk_gating.is_initialized ||
 -	    hba->clk_gating.state == CLKS_OFF)
--		return;
--
--	scoped_guard(spinlock_irqsave, hba->host->host_lock) {
--		if (ufshcd_has_pending_tasks(hba) ||
--		    hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL)
--			return;
--	}
--
--	hba->clk_gating.state = REQ_CLKS_OFF;
--	trace_ufshcd_clk_gating(hba, hba->clk_gating.state);
--	queue_delayed_work(hba->clk_gating.clk_gating_workq,
--			   &hba->clk_gating.gate_work,
--			   msecs_to_jiffies(hba->clk_gating.delay_ms));
--}
-+static void __ufshcd_release(struct ufs_hba *hba)
-+{
-+	lockdep_assert_held(&hba->clk_gating.lock);
-+
-+	if (!ufshcd_is_clkgating_allowed(hba))
-+		return;
-+
-+	hba->clk_gating.active_reqs--;
-+
-+	if (hba->clk_gating.active_reqs || hba->clk_gating.is_suspended ||
-+	    !hba->clk_gating.is_initialized ||
 +	    hba->clk_gating.state != CLKS_ON)
-+		return;
-+
-+	scoped_guard(spinlock_irqsave, hba->host->host_lock) {
-+		if (ufshcd_has_pending_tasks(hba) ||
-+		    hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL)
-+			return;
-+	}
-+
-+	hba->clk_gating.state = REQ_CLKS_OFF;
-+	trace_ufshcd_clk_gating(hba, hba->clk_gating.state);
-+	queue_delayed_work(hba->clk_gating.clk_gating_workq,
-+			   &hba->clk_gating.gate_work,
-+			   msecs_to_jiffies(hba->clk_gating.delay_ms));
-+}
+ 		return;
  
- void ufshcd_release(struct ufs_hba *hba)
- {
+ 	scoped_guard(spinlock_irqsave, hba->host->host_lock) {
 @@ -10004,11 +10027,12 @@
  }
  #endif /* CONFIG_PM */
