@@ -1,0 +1,293 @@
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -196,6 +196,7 @@
+ };
+ 
+ static struct ufs_qcom_host *ufs_qcom_hosts[MAX_UFS_QCOM_HOSTS];
++static DEFINE_MUTEX(ufs_qcom_hosts_lock);
+ 
+ static void ufs_qcom_get_default_testbus_cfg(struct ufs_qcom_host *host);
+ static unsigned long ufs_qcom_opp_freq_to_clk_freq(struct ufs_hba *hba,
+@@ -1894,13 +1895,60 @@
+ 	msi_unlock_descs(hba->dev);
+ }
+ 
+-static int ufs_qcom_cpu_online(unsigned int cpu)
+-{
+-	struct ufs_hba *hba = ufs_qcom_hosts[0]->hba;
+-
+-	ufs_qcom_set_esi_affinity_hint(hba);
+-
+-	return 0;
++static int ufs_qcom_cpu_online(unsigned int cpu, struct hlist_node *node)
++{
++	struct ufs_qcom_host *host = container_of(node, struct ufs_qcom_host,
++						 esi_hp_node);
++
++	ufs_qcom_set_esi_affinity_hint(host->hba);
++	return 0;
++}
++
++/* CPUHP owns the node until synchronous instance removal completes. */
++static int ufs_qcom_register_esi_hotplug(struct ufs_qcom_host *host)
++{
++	int state, ret = 0;
++
++	mutex_lock(&host->esi_hp_lock);
++	if (host->esi_hp_stopping) {
++		ret = -ESHUTDOWN;
++		goto out;
++	}
++	if (host->esi_hp_state)
++		goto out;
++
++	state = cpuhp_setup_state_multi(CPUHP_AP_ONLINE_DYN,
++				       "ufs_qcom:online", ufs_qcom_cpu_online, NULL);
++	if (state < 0) {
++		ret = state;
++		goto out;
++	}
++	/* A stub implementation can return zero without installing a state. */
++	if (!state)
++		goto out;
++
++	ret = cpuhp_state_add_instance_nocalls(state, &host->esi_hp_node);
++	if (ret) {
++		cpuhp_remove_multi_state(state);
++		goto out;
++	}
++	host->esi_hp_state = state;
++out:
++	mutex_unlock(&host->esi_hp_lock);
++	return ret;
++}
++
++static void ufs_qcom_unregister_esi_hotplug(struct ufs_qcom_host *host)
++{
++	mutex_lock(&host->esi_hp_lock);
++	host->esi_hp_stopping = true;
++	if (host->esi_hp_state) {
++		cpuhp_state_remove_instance_nocalls(host->esi_hp_state,
++						 &host->esi_hp_node);
++		cpuhp_remove_multi_state(host->esi_hp_state);
++		host->esi_hp_state = 0;
++	}
++	mutex_unlock(&host->esi_hp_lock);
+ }
+ 
+ static void ufs_qcom_set_sched_boost(struct ufs_hba *hba, bool on)
+@@ -3096,10 +3144,34 @@
+ 	id = of_alias_get_id(hba->dev->of_node, "ufshc");
+ 	if (id <= 0)
+ 		dev_err(hba->dev, "Failed to get host index %d\n", id);
+-	else if (id <= MAX_UFS_QCOM_HOSTS)
+-		ufs_qcom_hosts[id - 1] = host;
+-	else
+-		dev_err(hba->dev, "invalid host index %d\n", id);
++	else if (id <= MAX_UFS_QCOM_HOSTS) {
++		mutex_lock(&ufs_qcom_hosts_lock);
++		ufs_qcom_hosts[id - 1] = host;
++		mutex_unlock(&ufs_qcom_hosts_lock);
++	} else
++		dev_err(hba->dev, "invalid host index %d\n", id);
++}
++
++static void ufs_qcom_clear_host_ptr(struct ufs_qcom_host *host)
++{
++	int i;
++
++	mutex_lock(&ufs_qcom_hosts_lock);
++	for (i = 0; i < MAX_UFS_QCOM_HOSTS; i++)
++		if (ufs_qcom_hosts[i] == host)
++			ufs_qcom_hosts[i] = NULL;
++	mutex_unlock(&ufs_qcom_hosts_lock);
++}
++
++static bool ufs_qcom_primary_ready(void)
++{
++	bool ready;
++
++	mutex_lock(&ufs_qcom_hosts_lock);
++	ready = ufs_qcom_hosts[0] &&
++		READ_ONCE(ufs_qcom_hosts[0]->hba->luns_avail) == 1;
++	mutex_unlock(&ufs_qcom_hosts_lock);
++	return ready;
+ }
+ 
+ static int tag_to_cpu(struct ufs_hba *hba, unsigned int tag)
+@@ -3349,8 +3421,7 @@
+ 	kfree(qr->qcg);
+ 	kfree(qr);
+ 	host->ufs_qos = NULL;
+-	kfree(host->cpu_info);
+-	host->cpu_info = NULL;
++	/* IRQ affinity parsing still uses the cluster records. */
+ }
+ 
+ /**
+@@ -4155,6 +4226,8 @@
+ 		return -ENOMEM;
+ 	mutex_init(&host->icc_vote_lock);
+ 	spin_lock_init(&host->qos_admission_lock);
++	mutex_init(&host->esi_hp_lock);
++	INIT_HLIST_NODE(&host->esi_hp_node);
+ 
+ 	/* Make a two way bind between the qcom host and the hba */
+ 	host->hba = hba;
+@@ -4400,6 +4473,8 @@
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+ 
++	ufs_qcom_unregister_esi_hotplug(host);
++	ufs_qcom_clear_host_ptr(host);
+ 	ufs_qcom_qos_teardown(host);
+ 	ufs_qcom_disable_lane_clks(host);
+ 	ufs_qcom_phy_power_off(hba);
+@@ -5665,59 +5740,60 @@
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+ 	struct msi_desc *desc;
+ 	struct msi_desc *failed_desc = NULL;
+-	int nr_irqs, ret;
+-
+-	if (host->esi_enabled)
+-		return 0;
+-
+-	/*
+-	 * 1. We only handle CQs as of now.
+-	 * 2. Poll queues do not need ESI.
+-	 */
+-	nr_irqs = hba->nr_hw_queues - hba->nr_queues[HCTX_TYPE_POLL];
+-	ret = platform_device_msi_init_and_alloc_irqs(hba->dev, nr_irqs,
+-						      ufs_qcom_write_msi_msg);
+-	if (ret) {
+-		dev_err(hba->dev, "Failed to request Platform MSI %d\n", ret);
+-		return ret;
+-	}
+-
+-	msi_lock_descs(hba->dev);
+-	msi_for_each_desc(desc, hba->dev, MSI_DESC_ALL) {
+-		ret = devm_request_irq(hba->dev, desc->irq,
+-				       ufs_qcom_mcq_esi_handler,
+-				       IRQF_SHARED, "qcom-mcq-esi", desc);
+-		if (ret) {
+-			dev_err(hba->dev, "%s: Fail to request IRQ for %d, err = %d\n",
+-				__func__, desc->irq, ret);
+-			failed_desc = desc;
+-			break;
+-		}
+-	}
+-	msi_unlock_descs(hba->dev);
+-
+-	if (ret) {
+-		/* Rewind */
+-		msi_lock_descs(hba->dev);
+-		msi_for_each_desc(desc, hba->dev, MSI_DESC_ALL) {
+-			if (desc == failed_desc)
+-				break;
+-			devm_free_irq(hba->dev, desc->irq, hba);
+-		}
+-		msi_unlock_descs(hba->dev);
+-		platform_device_msi_free_irqs_all(hba->dev);
+-	} else {
+-		if (host->hw_ver.major == 6)
+-			ufshcd_rmwl(hba, ESI_VEC_MASK,
+-				    FIELD_PREP(ESI_VEC_MASK, MAX_ESI_VEC - 1),
+-				      REG_UFS_CFG3);
+-		ufshcd_mcq_enable_esi(hba);
+-	}
+-
+-	if (!ret) {
+-		ufs_qcom_set_esi_affinity_hint(hba);
+-		cpuhp_setup_state_nocalls(CPUHP_AP_ONLINE_DYN,
+-					"ufs_qcom:online", ufs_qcom_cpu_online, NULL);
++	int nr_irqs, ret, hp_ret;
++
++	if (host->esi_enabled)
++		return 0;
++
++	/*
++	 * 1. We only handle CQs as of now.
++	 * 2. Poll queues do not need ESI.
++	 */
++	nr_irqs = hba->nr_hw_queues - hba->nr_queues[HCTX_TYPE_POLL];
++	ret = platform_device_msi_init_and_alloc_irqs(hba->dev, nr_irqs,
++						      ufs_qcom_write_msi_msg);
++	if (ret) {
++		dev_err(hba->dev, "Failed to request Platform MSI %d\n", ret);
++		return ret;
++	}
++
++	msi_lock_descs(hba->dev);
++	msi_for_each_desc(desc, hba->dev, MSI_DESC_ALL) {
++		ret = devm_request_irq(hba->dev, desc->irq,
++				       ufs_qcom_mcq_esi_handler,
++				       IRQF_SHARED, "qcom-mcq-esi", desc);
++		if (ret) {
++			dev_err(hba->dev, "%s: Fail to request IRQ for %d, err = %d\n",
++				__func__, desc->irq, ret);
++			failed_desc = desc;
++			break;
++		}
++	}
++	msi_unlock_descs(hba->dev);
++
++	if (ret) {
++		/* Rewind */
++		msi_lock_descs(hba->dev);
++		msi_for_each_desc(desc, hba->dev, MSI_DESC_ALL) {
++			if (desc == failed_desc)
++				break;
++			devm_free_irq(hba->dev, desc->irq, hba);
++		}
++		msi_unlock_descs(hba->dev);
++		platform_device_msi_free_irqs_all(hba->dev);
++	} else {
++		if (host->hw_ver.major == 6)
++			ufshcd_rmwl(hba, ESI_VEC_MASK,
++				    FIELD_PREP(ESI_VEC_MASK, MAX_ESI_VEC - 1),
++				      REG_UFS_CFG3);
++		ufshcd_mcq_enable_esi(hba);
++	}
++
++	if (!ret) {
++		ufs_qcom_set_esi_affinity_hint(hba);
++		hp_ret = ufs_qcom_register_esi_hotplug(host);
++		if (hp_ret)
++			dev_warn(hba->dev, "ESI hotplug registration failed: %d\n", hp_ret);
+ 		host->esi_enabled = true;
+ 	}
+ 
+@@ -6611,8 +6687,7 @@
+ 	 * Defer secondary UFS device probe if all the LUNS of
+ 	 * primary UFS boot device are not enumerated.
+ 	 */
+-	if ((of_property_read_bool(np, "secondary-storage")) && (!ufs_qcom_hosts[0]
+-		|| !(ufs_qcom_hosts[0]->hba->luns_avail == 1))) {
++	if ((of_property_read_bool(np, "secondary-storage")) && !ufs_qcom_primary_ready()) {
+ 		err = -EPROBE_DEFER;
+ 		return err;
+ 	}
+@@ -6648,6 +6723,8 @@
+ 	if (host->ufs_qos)
+ 		pm_runtime_get_sync(&(pdev)->dev);
+ 	ufs_qcom_qos_barrier(host, true, true, true);
++	ufs_qcom_unregister_esi_hotplug(host);
++	ufs_qcom_clear_host_ptr(host);
+ 	if (msm_minidump_enabled())
+ 		atomic_notifier_chain_unregister(&panic_notifier_list,
+ 				&host->ufs_qcom_panic_nb);
+diff --git a/drivers/ufs/host/ufs-qcom.h b/drivers/ufs/host/ufs-qcom.h
+--- a/drivers/ufs/host/ufs-qcom.h
++++ b/drivers/ufs/host/ufs-qcom.h
+@@ -625,6 +625,10 @@
+ 	bool qos_suspended;
+ 	bool qos_blocked;
+ 	bool qos_stopping;
++	struct mutex esi_hp_lock;
++	struct hlist_node esi_hp_node;
++	int esi_hp_state;
++	bool esi_hp_stopping;
+ };
+ 
+ static inline u32
