@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 5f4569ae0d33172d771d20ac87dca05168ff4c41
+          ref: 06ac8a1e85d8ed0b7be3e59646469a8d00e27655
           persist-credentials: false
       - name: Verify exact donor and sequential core patches
         run: |
@@ -88,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 5f4569ae0d33172d771d20ac87dca05168ff4c41
+          ref: 06ac8a1e85d8ed0b7be3e59646469a8d00e27655
           persist-credentials: false
       - name: Verify exact host source and sequential patches
         run: |
@@ -131,7 +131,7 @@ jobs:
           git apply --index "$p"
           cp drivers/ufs/host/ufs-qcom.c ../pre-hotplug-qcom.c
           p=../patches/K009.8.2.26/0023-ufs-qcom-hotplug-qos-retry.patch
-          test "$(git hash-object "$p")" = 9b01e7ef7211cf95d33f0b96b0ae877d3677804e
+          test "$(git hash-object "$p")" = 66ad4903523cf0688c357b822f154b6da855f599
           git apply --index --check "$p"
           git apply --index "$p"
           git diff --cached --check
