@@ -130,7 +130,6 @@ diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
  		flush_work(&qcg->vwork);
 -		if (!qcg->voted && !READ_ONCE(qcg->vote_dirty))
 -			continue;
-
  		err = ufs_qcom_update_qos_constraints(qcg, QOS_MAX);
  		if (err) {
  			if (!first_err)
@@ -224,7 +223,6 @@ diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
  			}
  			goto free_mem;
  		}
-
 +		mutex_init(&qcg->vote_lock);
 +		qcg->curr_vote = S32_MAX;
  		INIT_WORK(&qcg->vwork, ufs_qcom_vote_work);
@@ -237,7 +235,6 @@ diff --git a/drivers/ufs/host/ufs-qcom.h b/drivers/ufs/host/ufs-qcom.h
  	unsigned int curr_vote;
  	bool perf_core;
  	bool vote_dirty;
-
 +	struct mutex vote_lock;
  };
  
@@ -246,7 +243,6 @@ diff --git a/drivers/ufs/host/ufs-qcom.h b/drivers/ufs/host/ufs-qcom.h
  	struct mutex icc_vote_lock;
  	u32 icc_mem_vote;
  	u32 icc_peak_vote;
-
 +	bool freq_vote_dirty;
 +	bool freq_vote_target;
  };
