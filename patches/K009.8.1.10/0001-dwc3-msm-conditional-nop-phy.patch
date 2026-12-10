@@ -1,0 +1,16 @@
+diff --git a/drivers/usb/dwc3/dwc3-msm-core.c b/drivers/usb/dwc3/dwc3-msm-core.c
+--- a/drivers/usb/dwc3/dwc3-msm-core.c
++++ b/drivers/usb/dwc3/dwc3-msm-core.c
+@@ -8798,7 +8798,11 @@
+ 
+ MODULE_LICENSE("GPL");
+ MODULE_DESCRIPTION("DesignWare USB3 MSM Glue Layer");
+-MODULE_SOFTDEP("pre: phy-generic phy-msm-snps-hs phy-msm-ssusb-qmp eud");
++#if IS_ENABLED(CONFIG_NOP_USB_XCEIV)
++MODULE_SOFTDEP("pre: phy-generic phy-msm-snps-hs phy-msm-ssusb-qmp eud");
++#else
++MODULE_SOFTDEP("pre: phy-msm-snps-hs phy-msm-ssusb-qmp eud");
++#endif
+ 
+ static int dwc3_msm_init(void)
+ {
