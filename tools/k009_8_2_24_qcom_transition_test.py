@@ -58,6 +58,7 @@ static void ufs_qcom_phy_set_src_clk_h8_enter(struct phy *p){assert(p);src_in++;
 static void ufs_qcom_wait_for_cq_hp_update(struct ufs_hba *h){assert(h);}
 static void ufs_qcom_dev_ref_clk_ctrl(struct ufs_qcom_host *h,bool on){h->is_dev_ref_clk_enabled=on;}
 static void cancel_dwork_unvote_cpufreq(struct ufs_hba *h){assert(h);cancel_calls++;}
+#define msecs_to_jiffies(x) (x)
 static void queue_delayed_work(void *q,int *w,int t){(void)q;(void)w;(void)t;queued++;}
 static void flush_work(int *w){assert(w);flushes++;}
 static int ufs_qcom_update_qos_constraints(struct qos_cpu_group *q,int type){assert(type==QOS_MAX);q->calls++;if(q->err)return q->err;q->voted=false;return 0;}
