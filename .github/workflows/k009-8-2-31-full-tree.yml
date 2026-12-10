@@ -1,0 +1,89 @@
+name: K009.8.2.31 full-tree integration preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-31-full-tree.yml'
+permissions:
+  contents: read
+env:
+  DONOR_SHA: "3a368eee1e16fc9193cb7c29ddf35577b4849959"
+  DEFCONFIG: taoyao_defconfig
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 64ae44a8d239ac885e5aef69646eee70fdef1a50
+          persist-credentials: false
+      - name: Prepare reports
+        run: mkdir -p reports
+      - name: Fetch exact public donor source without importing its workflows
+        run: |
+          set -euo pipefail
+          git init -q kernel
+          git -C kernel remote add origin https://github.com/Meddax/taoyao-kernel-6.12.git
+          git -C kernel fetch --depth=1 --no-tags origin "$DONOR_SHA"
+          git -C kernel checkout --detach FETCH_HEAD
+          test "$(git -C kernel rev-parse HEAD)" = "$DONOR_SHA"
+          test "$(git -C kernel hash-object build.config.constants)" = ee563d819174151436cb28fa8bcfa760cc49cdaf
+          test "$(git -C kernel hash-object arch/arm64/configs/taoyao_defconfig)" = 5f609062e1ad4a269f92fc59828900265d590902
+          test "$(git -C kernel hash-object arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dts)" = 6b30023f3747042ee18289c813b52e0eecdafefa
+          test "$(git -C kernel hash-object arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtso)" = 195ab88d41191e52ff12799b64d44fc9cec760b5
+          test ! -e kernel/KernelSU
+          test ! -e kernel/drivers/kernelsu
+          test ! -L kernel/drivers/kernelsu
+          if grep -Ei 'kernelsu|sukisu|CONFIG_KSU' kernel/drivers/Makefile kernel/drivers/Kconfig; then exit 1; fi
+          git -C kernel rev-parse HEAD > reports/source-commit.txt
+          git -C kernel rev-parse 'HEAD^{tree}' > reports/source-tree.txt
+          git -C kernel status --porcelain > reports/source-status-before.txt
+          test ! -s reports/source-status-before.txt
+          cp kernel/build.config.constants reports/
+          cp kernel/arch/arm64/configs/taoyao_defconfig reports/input.defconfig
+          . kernel/build.config.constants
+          test "$BRANCH" = android16-6.12
+          test "$KMI_GENERATION" = 6
+          test "$CLANG_VERSION" = r536225
+          test "$RUSTC_VERSION" = 1.82.0.p2
+          echo "TC_ROOT=$RUNNER_TEMP/tc" >> "$GITHUB_ENV"
+          echo "CLANG_REV=$CLANG_VERSION" >> "$GITHUB_ENV"
+          echo "RUSTC_VER=$RUSTC_VERSION" >> "$GITHUB_ENV"
+      - name: Integrate all 26 audited patches on full donor
+        run: |
+          set -euo pipefail
+          test "$(git hash-object plans/K009.8.2.30-audit-patchset.json)" = dbb51d5ce87323fa4d0ca28cc848d996f5e19ef1
+          python3 tools/k009_8_2_31_full_tree.py kernel plans/K009.8.2.30-audit-patchset.json reports | tee reports/integration.log
+          grep -Fx '26 full-tree patches PASS; 14 changed files; 21 input defconfig checks; ABI and flash HOLD' reports/integration.log
+          python3 tools/k009_8_2_30_final_audit.py kernel plans/K009.8.2.30-audit-patchset.json reports | tee reports/audit.log
+          grep -Fx '26-patch cumulative audit PASS; 10 open findings; NOT FLASHABLE' reports/audit.log
+          cp plans/K009.8.2.30-audit-patchset.json reports/
+          touch reports/patch-application.pass
+      - name: Run six historical crypto suites on pinned patch-12 snapshot
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_12_hwkm_first_use_test.py baseline12/drivers/soc/qcom/hwkm.c | tee reports/integrated-suite-1.log
+          grep -Fx '28 HWKM first-use host checks PASS; no hardware or kernel compilation' reports/integrated-suite-1.log
+          python3 tools/k009_8_2_6_hwkm_program_test.py baseline12/drivers/soc/qcom/hwkm.c | tee reports/integrated-suite-2.log
+          grep -Fx '13 programming host checks PASS; no hardware or kernel compilation' reports/integrated-suite-2.log
+          python3 tools/k009_8_2_10_ice_bist_test.py baseline12/drivers/soc/qcom/ice.c | tee reports/integrated-suite-3.log
+          grep -Fx '12 ICE BIST host checks PASS; no hardware or kernel compilation' reports/integrated-suite-3.log
+          python3 tools/k009_8_2_11_runtime_pm_test.py baseline12/block/blk-crypto-profile.c | tee reports/integrated-suite-4.log
+          grep -Fx '18 cache and PM host checks PASS; no hardware or kernel compilation' reports/integrated-suite-4.log
+          python3 tools/k009_8_2_8_ufs_replay_test.py baseline12 | tee reports/integrated-suite-5.log
+          grep -Fx '12 UFS replay host checks PASS; no hardware or kernel compilation' reports/integrated-suite-5.log
+          python3 tools/k009_8_2_9_ice_hce_test.py baseline12 | tee reports/integrated-suite-6.log
+          grep -Fx '13 ICE HCE host checks PASS; no hardware or kernel compilation' reports/integrated-suite-6.log
+          touch reports/hwkm-host.pass
+      - name: Record preflight limits
+        run: |
+          printf '%s\n' 'Full donor tree and input defconfig verified; no resolved config or compilation claimed.' 'All 10 prior findings remain HOLD, including 4 P0. Binary ABI and hardware validation pending.' 'Historical crypto host suites use patch-12 snapshot.' > reports/limitations.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.31-full-tree-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
