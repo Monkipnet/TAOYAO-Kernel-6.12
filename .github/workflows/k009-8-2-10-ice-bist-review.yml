@@ -1,0 +1,47 @@
+name: K009.8.2.10 ICE BIST readiness review
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-10-ice-bist-review.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 1780f09ff82b9f6c7ccaca01d9e31aaf7becd7b2
+          persist-credentials: false
+      - name: Check pinned source and apply patch
+        run: |
+          set -euo pipefail
+          mkdir -p review/drivers/soc/qcom reports
+          cd review
+          git init -q
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/soc/qcom/ice.c -o drivers/soc/qcom/ice.c
+          test "$(git hash-object drivers/soc/qcom/ice.c)" = bafe639383e20f928c46cafbec2ee1f0c2bc33ea
+          git add .
+          p=../patches/K009.8.2.10/0010-ice-bist-readiness-clock-rollback.patch
+          test "$(git hash-object "$p")" = 1552ffbf7fc432a67bae5ba299a2fc8abedac95c
+          git apply --index --check "$p"
+          git apply --index "$p"
+          git diff --cached --check
+          git hash-object drivers/soc/qcom/ice.c > ../reports/patched-blob.txt
+          touch ../reports/patch-apply.pass
+      - name: Test exact patched functions with host mocks
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_10_ice_bist_test.py review/drivers/soc/qcom/ice.c | tee reports/ice-bist-tests.log
+          grep -Fx '12 ICE BIST host checks PASS; no hardware or kernel compilation' reports/ice-bist-tests.log
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.10-ICE-BIST-review-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
