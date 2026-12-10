@@ -1,0 +1,201 @@
+diff --git a/drivers/soc/qcom/hwkm.c b/drivers/soc/qcom/hwkm.c
+--- a/drivers/soc/qcom/hwkm.c
++++ b/drivers/soc/qcom/hwkm.c
+@@ -1306,19 +1306,9 @@
+ 	wmb();
+ }
+ 
+-static void qti_hwkm_check_tpkey_status(struct ice_mmio_data *mmio_data)
+-{
+-	int val = 0;
+-
+-	val = qti_hwkm_readl(mmio_data,
+-			QTI_HWKM_ICE_RG_TZ_TPKEY_RECEIVE_STATUS, ICEMEM_SLAVE);
+-
+-	pr_debug("%s: Tpkey receive status 0x%x\n", __func__, val);
+-}
+-
+-static int qti_hwkm_set_tpkey(struct ice_mmio_data *mmio_data)
+-{
+-	int err = 0;
++static int qti_hwkm_set_tpkey(struct ice_mmio_data *mmio_data)
++{
++	int err;
+ 	struct hwkm_cmd cmd_settpkey = {0};
+ 	struct hwkm_rsp rsp_settpkey = {0};
+ 
+@@ -1328,15 +1318,15 @@
+ 	qti_hwkm_enable_slave_receive_mode(mmio_data);
+ 	err = qti_hwkm_handle_cmd(&cmd_settpkey, &rsp_settpkey);
+ 	if (err) {
+-		pr_err("%s: Error with Set TP key in master %d\n", __func__,
+-							err);
+-		return -EINVAL;
+-	}
+-
+-	qti_hwkm_check_tpkey_status(mmio_data);
+-	qti_hwkm_disable_slave_receive_mode(mmio_data);
+-
+-	return 0;
++		pr_err("%s: SET_TPKEY failed: %d\n", __func__, err);
++		err = err < 0 ? err : -EIO;
++	} else if (!qti_hwkm_is_ice_tpkey_set(mmio_data)) {
++		/* Use the donor's existing receive-status predicate. */
++		err = -EIO;
++	}
++	qti_hwkm_disable_slave_receive_mode(mmio_data);
++
++	return err;
+ }
+ 
+ static int qti_hwkm_init(const struct ice_mmio_data *mmio_data)
+@@ -1383,6 +1373,41 @@
+ 	return 0;
+ }
+ 
++/* Caller holds qti_hwkm_lock and has enabled the HWKM clocks. */
++static int qti_hwkm_ensure_ready_locked(void __iomem *base)
++{
++	struct ice_mmio_data data = {};
++	int ret;
++
++	if (!mmio_data_ref)
++		return -ENODEV;
++	if (!base)
++		base = mmio_data_ref->ice_base_mmio;
++	if (!base)
++		return -EAGAIN;
++	/* This driver has only one global HWKM context. */
++	if (mmio_data_ref->ice_base_mmio &&
++	    mmio_data_ref->ice_base_mmio != base)
++		return -EBUSY;
++
++	ret = qcom_hwkm_get_mmio_data(&data, base);
++	if (ret)
++		return ret;
++	if (qti_hwkm_init_done && !qti_hwkm_init_required(&data) &&
++	    qti_hwkm_is_ice_tpkey_set(&data))
++		return 0;
++
++	qti_hwkm_init_done = false;
++	ret = qti_hwkm_init(&data);
++	if (ret) {
++		mmio_data_ref->ice_base_mmio = NULL;
++		mmio_data_ref->ice_hwkm_mmio = NULL;
++		return ret;
++	}
++	qti_hwkm_init_done = true;
++	return 0;
++}
++
+ static int qcom_hwkm_evict_slot(unsigned int slot, bool double_key)
+ {
+ 	struct hwkm_cmd cmd_clear;
+@@ -1531,14 +1556,10 @@
+ 		return err;
+ 	}
+ 
+-	if (qti_hwkm_init_required(&mmio_data) || !qti_hwkm_is_ice_tpkey_set(&mmio_data)) {
+-		err = qti_hwkm_init(&mmio_data);
+-		if (err) {
+-			pr_err("%s: Error with HWKM init %d\n", __func__, err);
+-			qti_hwkm_clocks(false);
+-			return -EINVAL;
+-		}
+-		qti_hwkm_init_done = true;
++	err = qti_hwkm_ensure_ready_locked(base);
++	if (err) {
++		qti_hwkm_clocks(false);
++		return err;
+ 	}
+ 
+ 	qti_hwkm_clocks(false);
+@@ -1600,7 +1621,7 @@
+ }
+ EXPORT_SYMBOL_GPL(qcom_hwkm_invalidate_key);
+ 
+-int qcom_hwkm_derive_raw_secret_platform(
++static int qcom_hwkm_derive_raw_secret_locked_base(void __iomem *base,
+ 				const u8 *wrapped_key,
+ 				unsigned int wrapped_key_size, u8 *secret,
+ 				unsigned int secret_size)
+@@ -1643,14 +1664,18 @@
+ 	}
+ 
+ 	mutex_lock(&qti_hwkm_lock);
+-	/* A loaded module does not imply that its probe or ICE setup succeeded. */
+-	if (!mmio_data_ref || !mmio_data_ref->ice_hwkm_mmio) {
++	if (!mmio_data_ref) {
+ 		ret = -EAGAIN;
+ 		goto out;
+ 	}
+ 	ret = qti_hwkm_clocks(true);
+ 	if (ret)
+ 		goto out;
++	ret = qti_hwkm_ensure_ready_locked(base);
++	if (ret) {
++		qti_hwkm_clocks(false);
++		goto out;
++	}
+ 
+ 	err_clear = qcom_hwkm_evict_slot(GP_KEYSLOT, false);
+ 	if (err_clear && err_clear != SLOT_EMPTY_ERROR) {
+@@ -1721,7 +1746,24 @@
+ 	mutex_unlock(&qti_hwkm_lock);
+ 	return ret;
+ }
+-EXPORT_SYMBOL_GPL(qcom_hwkm_derive_raw_secret_platform);
++int qcom_hwkm_derive_raw_secret_platform(const u8 *wrapped_key,
++					unsigned int wrapped_key_size, u8 *secret,
++					unsigned int secret_size)
++{
++	return qcom_hwkm_derive_raw_secret_locked_base(NULL, wrapped_key,
++					wrapped_key_size, secret, secret_size);
++}
++EXPORT_SYMBOL_GPL(qcom_hwkm_derive_raw_secret_platform);
++
++int qcom_hwkm_derive_raw_secret_with_ice(void __iomem *base,
++				       const u8 *wrapped_key,
++				       unsigned int wrapped_key_size,
++				       u8 *secret, unsigned int secret_size)
++{
++	return qcom_hwkm_derive_raw_secret_locked_base(base, wrapped_key,
++					wrapped_key_size, secret, secret_size);
++}
++EXPORT_SYMBOL_GPL(qcom_hwkm_derive_raw_secret_with_ice);
+ 
+ static int qti_hwkm_probe(struct platform_device *pdev)
+ {
+diff --git a/drivers/soc/qcom/hwkm_v1.h b/drivers/soc/qcom/hwkm_v1.h
+--- a/drivers/soc/qcom/hwkm_v1.h
++++ b/drivers/soc/qcom/hwkm_v1.h
+@@ -298,4 +298,8 @@
+ 				const u8 *wrapped_key,
+ 				unsigned int wrapped_key_size, u8 *secret,
+ 				unsigned int secret_size);
+-#endif /* __HWKM_H_ */
++int qcom_hwkm_derive_raw_secret_with_ice(void __iomem *base,
++				       const u8 *wrapped_key,
++				       unsigned int wrapped_key_size,
++				       u8 *secret, unsigned int secret_size);
++#endif /* __HWKM_H_ */
+diff --git a/drivers/soc/qcom/ice.c b/drivers/soc/qcom/ice.c
+--- a/drivers/soc/qcom/ice.c
++++ b/drivers/soc/qcom/ice.c
+@@ -546,7 +546,15 @@
+ 	struct qtee_shm shm_key, shm_secret;
+ 
+ #if IS_ENABLED(CONFIG_QTI_HW_KEY_MANAGER_V1)
+-	return qcom_hwkm_derive_raw_secret_platform(wkey,
++	if (!ice->use_hwkm || ice->hwkm_version != 1) {
++		memzero_explicit(sw_secret, BLK_CRYPTO_SW_SECRET_SIZE);
++		return -EOPNOTSUPP;
++	}
++	if (!ice->hwkm_init_complete) {
++		memzero_explicit(sw_secret, BLK_CRYPTO_SW_SECRET_SIZE);
++		return -EAGAIN;
++	}
++	return qcom_hwkm_derive_raw_secret_with_ice(ice->base, wkey,
+ 				wkey_size, sw_secret, BLK_CRYPTO_SW_SECRET_SIZE);
+ #endif
+ 
