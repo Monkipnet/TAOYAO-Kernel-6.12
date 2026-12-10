@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 8a186dc1be3ced08086e2a81ab9bdef2574fe76f
+          ref: 4f798e5bdd5f40814863a0a46075e02832524a27
           persist-credentials: false
       - name: Verify exact donor and current HCE patch series
         run: |
