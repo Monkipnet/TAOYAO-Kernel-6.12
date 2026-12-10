@@ -1,0 +1,16 @@
+diff --git a/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c b/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c
+--- a/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c
++++ b/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c
+@@ -13562,7 +13562,11 @@
+ #else
+ MODULE_SOFTDEP("pre: subsys-pil-tz");
+ #endif
+-MODULE_SOFTDEP("pre: qcom-arm-smmu-mod");
++#if defined(CONFIG_MACH_XIAOMI_TAOYAO) && IS_ENABLED(CONFIG_ARM_SMMU)
++MODULE_SOFTDEP("pre: arm_smmu");
++#else
++MODULE_SOFTDEP("pre: qcom-arm-smmu-mod");
++#endif
+ MODULE_LICENSE("GPL v2");
+ MODULE_DESCRIPTION("IPA HW device driver");
+ 
