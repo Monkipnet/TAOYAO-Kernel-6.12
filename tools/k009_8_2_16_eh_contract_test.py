@@ -67,7 +67,7 @@ static int ufshcd_host_reset_and_restore(struct ufs_hba *h){assert(!locked&&eh);
 post=r'''
 static struct device dev;
 static struct wlun wl;
-static struct host host;
+static struct host host={.host_lock=1};
 static struct ufs_hba h;
 static void reset(void){
  h=(struct ufs_hba){.dev=&dev,.ufs_device_wlun=&wl,.host=&host,.vreg_info={(void*)1,(void*)1},.clk_scaling={true}};
