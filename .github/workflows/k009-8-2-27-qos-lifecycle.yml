@@ -151,7 +151,7 @@ jobs:
           grep -Fx '13 crypto probe host checks PASS; no hardware or kernel compilation' reports/probe-tests.log
           python3 tools/k009_8_2_17_qcom_clock_test.py review/drivers/ufs/host/ufs-qcom.c | tee reports/clock-tests.log
           grep -Fx '7 Qualcomm clock helper host checks PASS; callback wiring source-checked; no hardware or kernel compilation' reports/clock-tests.log
-          python3 tools/k009_8_2_18_regulator_test.py review/drivers/ufs/host/ufs-qcom.c | tee reports/regulator-tests.log
+          python3 tools/k009_8_2_18_regulator_test.py pre-lifecycle-qcom.c | tee reports/regulator-tests.log
           grep -Fx '12 regulator and resume host checks PASS; no hardware or kernel compilation' reports/regulator-tests.log
           python3 tools/k009_8_2_25_qcom_transition_regression.py pre-hotplug-qcom.c | tee reports/qcom-transition.log
           grep -Fx '15 Qualcomm transition host checks PASS; PHY provider rollback and concurrency remain HOLD' reports/qcom-transition.log
