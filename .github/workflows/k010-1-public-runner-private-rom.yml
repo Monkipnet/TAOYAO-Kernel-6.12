@@ -1,0 +1,91 @@
+name: K010.1 HyperOS 3 integration on public runner
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: k010-private-rom-integration
+  cancel-in-progress: false
+jobs:
+  integration:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ROM_REPO: Monkipnet/TAOYAO-XiaomiEU-Clean-A16
+      ROM_SHA: c22ab3b6952f39843d22c6513b1501b7056f28b8
+    steps:
+      - name: Require scoped private-repository credential
+        env:
+          GH_TOKEN: ${{ secrets.TAOYAO_ROM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Configure TAOYAO_ROM_TOKEN as a repository Actions secret. It must be scoped only to the private ROM repository, with Contents read/write and Metadata read."
+            exit 1
+          fi
+          test "$(gh api "repos/$ROM_REPO" --jq .private)" = true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Monkipnet/TAOYAO-XiaomiEU-Clean-A16
+          ref: c22ab3b6952f39843d22c6513b1501b7056f28b8
+          token: ${{ secrets.TAOYAO_ROM_TOKEN }}
+          persist-credentials: false
+          path: private-rom
+      - name: Prepare ephemeral workspace
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/k010"/{release,kernel-reports,signed,private-reports}
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends kmod zstd unzip
+          python3 -m py_compile private-rom/tools/k010_1_integration.py
+          df -h "$RUNNER_TEMP"
+      - name: Download verified public kernel release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/k010"
+          K=Monkipnet/TAOYAO-Kernel-6.12
+          gh api "repos/$K/actions/runs/48569975238" > "$W/private-reports/kernel-run.json"
+          jq -e '.conclusion == "success" and .head_sha == "1bdfebca44e4255b48cf7fec5e078815de07f63e" and .workflow_id == 448464061' "$W/private-reports/kernel-run.json" >/dev/null
+          gh release download K009.1.7 -R "$K" --pattern SHA256SUMS.txt --pattern K009.1.7-reports-NOT-FLASHABLE.zip --pattern K009.1.7-signed-module-install-NOT-FLASHABLE.tar.zst --pattern K009.1.7-6.12.96-taoyao-NOT-FLASHABLE.tar.zst --dir "$W/release"
+          (cd "$W/release" && sha256sum -c SHA256SUMS.txt)
+          cp "$W/release/SHA256SUMS.txt" "$W/private-reports/kernel-release.sha256"
+          unzip -q "$W/release/K009.1.7-reports-NOT-FLASHABLE.zip" -d "$W/kernel-reports"
+          jq -e '.id == 48569975238 and .conclusion == "success" and .head_sha == "1bdfebca44e4255b48cf7fec5e078815de07f63e"' "$W/kernel-reports/run.json" >/dev/null
+          tar --zstd -xf "$W/release/K009.1.7-signed-module-install-NOT-FLASHABLE.tar.zst" -C "$W/signed" --no-same-owner --no-same-permissions
+          rm "$W/release/"*.tar.zst
+      - name: Run private-source integration preflight without public ROM output
+        env:
+          GH_TOKEN: ${{ secrets.TAOYAO_ROM_TOKEN }}
+          GH_REPO: Monkipnet/TAOYAO-XiaomiEU-Clean-A16
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/k010"
+          # Never print private archive paths, inventory, or integration logs.
+          if python3 private-rom/tools/k010_1_integration.py "$W" "$W/private-reports" > "$W/private-reports/integration.log" 2>&1; then
+            echo 'Integration preflight completed; detailed evidence stays private.'
+          else
+            echo '::error::Integration preflight failed. See the private report release.'
+            exit 1
+          fi
+      - name: Preserve private reports only in private Releases
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.TAOYAO_ROM_TOKEN }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/k010"
+          if [[ ! -d "$W/private-reports" || -z "$GH_TOKEN" ]]; then exit 0; fi
+          test "$(gh api "repos/$ROM_REPO" --jq .private)" = true
+          printf '%s\n' 'Integration preflight only. No flashable firmware. UFS hardware and AVB gates remain HOLD.' > "$W/private-reports/limitations.txt"
+          tag="K010.1-public-run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          (cd "$W/private-reports" && zip -qr "$W/K010.1-private-reports-NOT-FLASHABLE.zip" .)
+          (cd "$W" && sha256sum K010.1-private-reports-NOT-FLASHABLE.zip > SHA256SUMS.txt)
+          gh release create "$tag" --repo "$ROM_REPO" --target "$ROM_SHA" --prerelease --title "$tag" --notes 'Private diagnostic reports from public hosted runner. NOT-FLASHABLE.' "$W/K010.1-private-reports-NOT-FLASHABLE.zip" "$W/SHA256SUMS.txt" > /dev/null
+          echo 'Reports saved to private ROM Releases.'
+      - name: Remove working ROM files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/k010" "$GITHUB_WORKSPACE/private-rom"
