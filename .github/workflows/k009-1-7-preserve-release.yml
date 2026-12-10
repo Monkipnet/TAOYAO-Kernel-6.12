@@ -1,0 +1,98 @@
+name: Preserve K009.1.7 kernel release
+on:
+  workflow_run:
+    workflows: ["K009.1.7 TAOYAO 26-patch ARM64 review build"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful K009.1.7 build run ID (manual recovery)
+        required: true
+        default: "48569975238"
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: preserve-k009-1-7-release
+  cancel-in-progress: false
+jobs:
+  archive:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+      EXPECTED_SHA: "1bdfebca44e4255b48cf7fec5e078815de07f63e"
+      EXPECTED_WORKFLOW_ID: "448464061"
+      TAG: K009.1.7
+    steps:
+      - name: Verify successful build identity and download its artifacts
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json
+          jq -e --arg sha "$EXPECTED_SHA" --arg wid "$EXPECTED_WORKFLOW_ID" --arg repo "$GH_REPO" '
+            .status == "completed" and .conclusion == "success" and
+            .head_branch == "main" and .head_sha == $sha and
+            (.workflow_id|tostring) == $wid and
+            .head_repository.full_name == $repo
+          ' run.json >/dev/null
+          gh run download "$RUN_ID" -n K009.1.7-6.12.96-taoyao-binaries-NOT-FLASHABLE -D binaries
+          gh run download "$RUN_ID" -n K009.1.7-6.12.96-taoyao-reports-NOT-FLASHABLE -D reports
+      - name: Verify release gates and archive hashes
+        run: |
+          set -euo pipefail
+          jq -e '
+            .stage == "K009.1.7" and
+            .patch_application_pass == true and .hwkm_host_pass == true and
+            .static_checks == true and .config_pass == true and
+            .full_build_pass == true and .binary_package_pass == true and
+            .softdep_metadata_pass == true and .hwkm_binary_pass == true and
+            .signed_install_pass == true and .flash_ready == false and
+            .hardware_test_allowed == false
+          ' reports/summary.json >/dev/null
+          python3 - <<'PY'
+          import hashlib, pathlib, re
+          names = {
+            "binaries/K009.1.7-6.12.96-taoyao-NOT-FLASHABLE.tar.zst",
+            "binaries/K009.1.7-signed-module-install-NOT-FLASHABLE.tar.zst",
+          }
+          seen = set()
+          for line in pathlib.Path("reports/binary-package.sha256").read_text().splitlines():
+              m = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
+              assert m and m[2] in names and m[2] not in seen, line
+              p = pathlib.Path(m[2])
+              assert p.is_file() and not p.is_symlink()
+              h = hashlib.sha256()
+              with p.open("rb") as f:
+                  for block in iter(lambda:f.read(1024*1024),b""):
+                      h.update(block)
+              assert h.hexdigest() == m[1], p
+              seen.add(m[2])
+          assert seen == names
+          PY
+          mkdir -p release
+          cp binaries/K009.1.7-6.12.96-taoyao-NOT-FLASHABLE.tar.zst release/
+          cp binaries/K009.1.7-signed-module-install-NOT-FLASHABLE.tar.zst release/
+          zip -qr release/K009.1.7-reports-NOT-FLASHABLE.zip reports run.json
+          (cd release && sha256sum *.tar.zst *.zip > SHA256SUMS.txt)
+      - name: Publish immutable review prerelease
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite archived assets."
+            exit 1
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag already exists; refusing to repoint it."
+            exit 1
+          fi
+          gh release create "$TAG" --target "$EXPECTED_SHA" --prerelease \
+            --title "K009.1.7 — TAOYAO Linux 6.12.96 ARM64 (NOT FLASHABLE)" \
+            --notes "Verified review-build archives from GitHub Actions run $RUN_ID. All 26 audited patches. This is NOT FLASHABLE: ten open audit findings, hardware and vendor ABI validation pending. No bootloader, firmware or private signing key is published." \
+            release/K009.1.7-6.12.96-taoyao-NOT-FLASHABLE.tar.zst \
+            release/K009.1.7-signed-module-install-NOT-FLASHABLE.tar.zst \
+            release/K009.1.7-reports-NOT-FLASHABLE.zip release/SHA256SUMS.txt
