@@ -1,0 +1,47 @@
+name: K009.8.2.7 Block Crypto keyslot cache review
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-7-keyslot-review.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a224f3db413dc4e4d43351fed6962044ebba2758
+          persist-credentials: false
+      - name: Apply pinned cache patch to exact donor file
+        run: |
+          set -euo pipefail
+          mkdir -p review/block reports
+          cd review
+          git init -q
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/block/blk-crypto-profile.c -o block/blk-crypto-profile.c
+          test "$(git hash-object block/blk-crypto-profile.c)" = b516795984e7d4c3accab773576840db1e47651e
+          git add block/blk-crypto-profile.c
+          p=../patches/K009.8.2.7/0007-blk-crypto-invalidate-failed-idle-replacement.patch
+          test "$(git hash-object "$p")" = d245c9b78fe071299a9050ffbe03bf93cf437d79
+          git apply --index --check "$p"
+          git apply --index "$p"
+          git diff --cached --check
+          git hash-object block/blk-crypto-profile.c > ../reports/patched-blob.txt
+          touch ../reports/patch-apply.pass
+      - name: Exercise exact patched cache function with host mocks
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_7_keyslot_cache_test.py review/block/blk-crypto-profile.c | tee reports/cache-tests.log
+          grep -Fx '8 cache host checks PASS; no hardware or kernel compilation' reports/cache-tests.log
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.7-keyslot-cache-review-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
