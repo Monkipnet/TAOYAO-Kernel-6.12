@@ -1,0 +1,58 @@
+name: K009.8.2.19 UFS EH checked preparation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-19-eh-prepare.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 579267eeea81b09832e5c003071489226c3e36a6
+          persist-credentials: false
+      - name: Verify exact donor and sequential core patches
+        run: |
+          set -euo pipefail
+          mkdir -p review/drivers/ufs/core reports
+          cd review
+          git init -q
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/core/ufshcd.c -o drivers/ufs/core/ufshcd.c
+          test "$(git hash-object drivers/ufs/core/ufshcd.c)" = 4ecab2e4e586dd152db411d06a7e287c94f305a8
+          git add .
+          git -c user.name=CI -c user.email=ci@example.invalid commit -qm baseline
+          p=../patches/K009.8.2.8/0008-ufs-checked-key-reprogramming.patch
+          test "$(git hash-object "$p")" = 039c78c200a21476d5a009aad08f66a75c2b844e
+          git apply --include=drivers/ufs/core/ufshcd.c --index --check "$p"
+          git apply --include=drivers/ufs/core/ufshcd.c --index "$p"
+          p=../patches/K009.8.2.9/0009-ufs-ice-hce-error-propagation.patch
+          test "$(git hash-object "$p")" = 7b92c6390d35211bc74edcc1c0c135e59bfd351e
+          git apply --include=drivers/ufs/core/ufshcd.c --index --check "$p"
+          git apply --include=drivers/ufs/core/ufshcd.c --index "$p"
+          test "$(git hash-object drivers/ufs/core/ufshcd.c)" = aaf7de3820980438c35c87b1c1dd222e6b791083
+          cp drivers/ufs/core/ufshcd.c ../pre-eh-ufshcd.c
+          p=../patches/K009.8.2.19/0016-ufs-eh-checked-preparation.patch
+          test "$(git hash-object "$p")" = f6ad920679992896d11d896bd007c9ed4ea7786f
+          git apply --index --check "$p"
+          git apply --index "$p"
+          git diff --cached --check
+          git hash-object drivers/ufs/core/ufshcd.c > ../reports/patched-blob.txt
+          touch ../reports/patch-apply.pass
+      - name: Execute exact patched functions with host mocks
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_19_eh_prepare_test.py review/drivers/ufs/core/ufshcd.c | tee reports/eh-tests.log
+          grep -Fx '19 EH host checks PASS; explicit suspended recovery preserved; NOT a hardware safety pass' reports/eh-tests.log
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.19-eh-prepare-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
