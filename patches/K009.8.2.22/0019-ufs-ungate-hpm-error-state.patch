@@ -1,0 +1,187 @@
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -353,7 +353,7 @@
+ static void ufshcd_wb_toggle_buf_flush_during_h8(struct ufs_hba *hba,
+ 						 bool enable);
+ static void ufshcd_hba_vreg_set_lpm(struct ufs_hba *hba);
+-static void ufshcd_hba_vreg_set_hpm(struct ufs_hba *hba);
++static int ufshcd_hba_vreg_set_hpm(struct ufs_hba *hba);
+ 
+ void ufshcd_enable_irq(struct ufs_hba *hba)
+ {
+@@ -1892,39 +1892,56 @@
+ 	hba->clk_scaling.is_initialized = false;
+ }
+ 
+-static void ufshcd_ungate_work(struct work_struct *work)
+-{
+-	int ret;
+-	struct ufs_hba *hba = container_of(work, struct ufs_hba,
+-			clk_gating.ungate_work);
+-
+-	cancel_delayed_work_sync(&hba->clk_gating.gate_work);
+-
+-	scoped_guard(spinlock_irqsave, &hba->clk_gating.lock) {
+-		if (hba->clk_gating.state == CLKS_ON)
+-			return;
+-	}
+-
+-	ufshcd_hba_vreg_set_hpm(hba);
+-	ufshcd_setup_clocks(hba, true);
+-
+-	ufshcd_enable_irq(hba);
+-
+-	/* Exit from hibern8 */
+-	if (ufshcd_can_hibern8_during_gating(hba)) {
+-		/* Prevent gating in this path */
+-		hba->clk_gating.is_suspended = true;
+-		if (ufshcd_is_link_hibern8(hba)) {
+-			ret = ufshcd_uic_hibern8_exit(hba);
+-			if (ret)
+-				dev_err(hba->dev, "%s: hibern8 exit failed %d\n",
+-					__func__, ret);
+-			else
+-				ufshcd_set_link_active(hba);
+-		}
+-		hba->clk_gating.is_suspended = false;
+-	}
+-}
++static void ufshcd_ungate_work(struct work_struct *work)
++{
++	int ret;
++	bool was_suspended;
++	unsigned long flags;
++	struct ufs_hba *hba = container_of(work, struct ufs_hba,
++			clk_gating.ungate_work);
++
++	cancel_delayed_work_sync(&hba->clk_gating.gate_work);
++
++	scoped_guard(spinlock_irqsave, &hba->clk_gating.lock) {
++		if (hba->clk_gating.state == CLKS_ON)
++			return;
++	}
++
++	ret = ufshcd_hba_vreg_set_hpm(hba);
++	if (ret)
++		goto failed;
++	ret = ufshcd_setup_clocks(hba, true);
++	if (ret)
++		goto failed;
++
++	ufshcd_enable_irq(hba);
++
++	/* Exit from hibern8 */
++	if (ufshcd_can_hibern8_during_gating(hba)) {
++		/* Prevent gating in this path */
++		was_suspended = hba->clk_gating.is_suspended;
++		hba->clk_gating.is_suspended = true;
++		if (ufshcd_is_link_hibern8(hba)) {
++			ret = ufshcd_uic_hibern8_exit(hba);
++			if (!ret)
++				ufshcd_set_link_active(hba);
++		} else {
++			ret = 0;
++		}
++		hba->clk_gating.is_suspended = was_suspended;
++		if (ret)
++			goto failed;
++	}
++	return;
++
++failed:
++	/* Not ready: setup_clocks can publish CLKS_ON before Hibern8 exit. */
++	spin_lock_irqsave(&hba->clk_gating.lock, flags);
++	hba->clk_gating.state = REQ_CLKS_ON;
++	trace_ufshcd_clk_gating(hba, hba->clk_gating.state);
++	spin_unlock_irqrestore(&hba->clk_gating.lock, flags);
++	dev_err(hba->dev, "%s: ungate failed %d\n", __func__, ret);
++}
+ 
+ /**
+  * ufshcd_hold - Enable clocks that were gated earlier due to ufshcd_release.
+@@ -10010,11 +10027,12 @@
+ 		ufshcd_setup_hba_vreg(hba, false);
+ }
+ 
+-static void ufshcd_hba_vreg_set_hpm(struct ufs_hba *hba)
+-{
+-	if (ufshcd_is_link_off(hba) || ufshcd_can_aggressive_pc(hba))
+-		ufshcd_setup_hba_vreg(hba, true);
+-}
++static int ufshcd_hba_vreg_set_hpm(struct ufs_hba *hba)
++{
++	if (ufshcd_is_link_off(hba) || ufshcd_can_aggressive_pc(hba))
++		return ufshcd_setup_hba_vreg(hba, true);
++	return 0;
++}
+ 
+ static int __ufshcd_wl_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op)
+ {
+@@ -10450,35 +10468,37 @@
+  *
+  * Return: 0 for success and non-zero for failure.
+  */
+-static int ufshcd_resume(struct ufs_hba *hba)
+-{
+-	int ret;
+-
+-	if (!hba->is_powered)
+-		return 0;
+-
+-	ufshcd_hba_vreg_set_hpm(hba);
+-	ret = ufshcd_vreg_set_hpm(hba);
+-	if (ret)
+-		goto out;
+-
+-	/* Make sure clocks are enabled before accessing controller */
+-	ret = ufshcd_setup_clocks(hba, true);
+-	if (ret)
+-		goto disable_vreg;
+-
+-	/* enable the host irq as host controller would be active soon */
+-	ufshcd_enable_irq(hba);
+-
+-	goto out;
+-
+-disable_vreg:
+-	ufshcd_vreg_set_lpm(hba);
+-out:
+-	if (ret)
+-		ufshcd_update_evt_hist(hba, UFS_EVT_RESUME_ERR, (u32)ret);
+-	return ret;
+-}
++static int ufshcd_resume(struct ufs_hba *hba)
++{
++	int ret;
++
++	if (!hba->is_powered)
++		return 0;
++
++	ret = ufshcd_hba_vreg_set_hpm(hba);
++	if (ret)
++		goto out;
++	ret = ufshcd_vreg_set_hpm(hba);
++	if (ret)
++		goto out;
++
++	/* Make sure clocks are enabled before accessing controller */
++	ret = ufshcd_setup_clocks(hba, true);
++	if (ret)
++		goto disable_vreg;
++
++	/* enable the host irq as host controller would be active soon */
++	ufshcd_enable_irq(hba);
++
++	goto out;
++
++disable_vreg:
++	ufshcd_vreg_set_lpm(hba);
++out:
++	if (ret)
++		ufshcd_update_evt_hist(hba, UFS_EVT_RESUME_ERR, (u32)ret);
++	return ret;
++}
+ #endif /* CONFIG_PM */
+ 
+ #ifdef CONFIG_PM_SLEEP
