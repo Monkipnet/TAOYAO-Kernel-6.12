@@ -1,0 +1,382 @@
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -103,7 +103,7 @@
+ 
+ static char android_boot_dev[ANDROID_BOOT_DEV_MAX];
+ 
+-static DEFINE_PER_CPU(struct freq_qos_request, qos_min_req);
++/* Frequency requests are owned by each host's cluster records. */
+ 
+ int ufsqcom_dump_regs(struct ufs_hba *hba, size_t offset, size_t len,
+ 		     const char *prefix, enum ufshcd_res id)
+@@ -210,7 +210,7 @@
+ 					   enum constraint type);
+ static int ufs_qcom_unvote_qos_all(struct ufs_hba *hba);
+ static void ufs_qcom_parse_g4_workaround_flag(struct ufs_qcom_host *host);
+-static int ufs_qcom_mod_min_cpufreq(unsigned int cpu, s32 new_val);
++static int ufs_qcom_mod_min_cpufreq(struct cpu_freq_info *info, s32 new_val);
+ static int ufs_qcom_config_shared_ice(struct ufs_qcom_host *host);
+ static int ufs_qcom_ber_threshold_set(const char *val, const struct kernel_param *kp);
+ static int ufs_qcom_ber_duration_set(const char *val, const struct kernel_param *kp);
+@@ -520,7 +520,7 @@
+ 	atomic_set(&host->num_reqs_threshold, 0);
+ 
+ 	for (i = 0; i < host->num_cpus; i++) {
+-		err = ufs_qcom_mod_min_cpufreq(host->cpu_info[i].first_cpu,
++		err = ufs_qcom_mod_min_cpufreq(&host->cpu_info[i],
+ 				       host->cpu_info[i].min_cpu_scale_freq);
+ 		if (err < 0) {
+ 			dev_err(hba->dev, "fail set cpufreq-fmin_def %d\n", err);
+@@ -1647,14 +1647,14 @@
+ }
+ 
+ 
+-static int ufs_qcom_mod_min_cpufreq(unsigned int cpu, s32 new_val)
+-{
+-	int ret = -EAGAIN;
+-	struct freq_qos_request *qos_req;
+-
+-	cpus_read_lock();
+-	if (cpu_online(cpu)) {
+-		qos_req = &per_cpu(qos_min_req, cpu);
++static int ufs_qcom_mod_min_cpufreq(struct cpu_freq_info *info, s32 new_val)
++{
++	int ret = -EAGAIN;
++	struct freq_qos_request *qos_req;
++
++	cpus_read_lock();
++	if (cpu_online(info->first_cpu)) {
++		qos_req = &info->min_req;
+ 		if (freq_qos_request_active(qos_req))
+ 			ret = freq_qos_update_request(qos_req, new_val);
+ 	}
+@@ -1662,74 +1662,84 @@
+ 	return ret;
+ }
+ 
+-static bool ufs_qcom_try_cpufreq_qos_init(struct ufs_qcom_host *host)
+-{
+-	struct cpufreq_policy *policy;
+-	struct freq_qos_request *req;
+-	unsigned int cpu;
+-	int ret;
+-	int i;
+-
+-	if (host->cpufreq_qos_ready)
+-		return true;
+-
+-	if (!host->cpu_info || host->num_cpus <= 0) {
+-		host->cpufreq_dis = true;
+-		return false;
+-	}
+-
+-	for (i = 0; i < host->num_cpus; i++) {
+-		cpu = (unsigned int)host->cpu_info[i].first_cpu;
+-		policy = cpufreq_cpu_get(cpu);
+-		if (!policy) {
+-			dev_dbg(host->hba->dev,
+-				"cpufreq policy not ready yet for cpu=%u\n",
+-				cpu);
+-			return false;
+-		}
+-		host->cpu_info[i].min_cpu_scale_freq = policy->cpuinfo.min_freq;
+-		host->cpu_info[i].max_cpu_scale_freq = policy->cpuinfo.max_freq;
+-		cpufreq_cpu_put(policy);
+-	}
+-
+-	for (i = 0; i < host->num_cpus; i++) {
+-		cpu = (unsigned int)host->cpu_info[i].first_cpu;
+-		req = &per_cpu(qos_min_req, cpu);
+-		if (freq_qos_request_active(req))
+-			continue;
+-
+-		policy = cpufreq_cpu_get(cpu);
+-		if (!policy) {
+-			while (i--) {
+-				req = &per_cpu(qos_min_req,
+-					       (unsigned int)host->cpu_info[i].first_cpu);
+-				if (freq_qos_request_active(req))
+-					freq_qos_remove_request(req);
+-			}
+-			return false;
+-		}
+-
+-		ret = freq_qos_add_request(&policy->constraints, req,
+-					   FREQ_QOS_MIN,
+-					   FREQ_QOS_MIN_DEFAULT_VALUE);
+-		cpufreq_cpu_put(policy);
+-		if (ret < 0) {
+-			dev_err(host->hba->dev,
+-				"Failed to add freq qos req(%u), err=%d\n",
+-				cpu, ret);
+-			while (i--) {
+-				req = &per_cpu(qos_min_req,
+-					       (unsigned int)host->cpu_info[i].first_cpu);
+-				if (freq_qos_request_active(req))
+-					freq_qos_remove_request(req);
+-			}
+-			host->cpufreq_dis = true;
+-			return false;
+-		}
+-	}
+-
+-	host->cpufreq_qos_ready = true;
+-	return true;
++static int ufs_qcom_release_freq_qos(struct ufs_qcom_host *host)
++{
++	int i, ret, first_err = 0;
++	struct freq_qos_request *req;
++
++	host->cpufreq_qos_ready = false;
++	if (!host->cpu_info)
++		return 0;
++	for (i = 0; i < host->num_cpus; i++) {
++		req = &host->cpu_info[i].min_req;
++		if (!freq_qos_request_active(req))
++			continue;
++		ret = freq_qos_remove_request(req);
++		if (ret < 0 && !first_err)
++			first_err = ret;
++	}
++	return first_err;
++}
++
++static bool ufs_qcom_try_cpufreq_qos_init(struct ufs_qcom_host *host)
++{
++	struct cpufreq_policy *policy;
++	struct freq_qos_request *req;
++	unsigned int cpu;
++	int ret;
++	int i;
++
++	if (host->cpufreq_qos_ready)
++		return true;
++
++	if (!host->cpu_info || host->num_cpus <= 0) {
++		host->cpufreq_dis = true;
++		return false;
++	}
++
++	for (i = 0; i < host->num_cpus; i++) {
++		cpu = (unsigned int)host->cpu_info[i].first_cpu;
++		policy = cpufreq_cpu_get(cpu);
++		if (!policy) {
++			dev_dbg(host->hba->dev,
++				"cpufreq policy not ready yet for cpu=%u\n",
++				cpu);
++			return false;
++		}
++		host->cpu_info[i].min_cpu_scale_freq = policy->cpuinfo.min_freq;
++		host->cpu_info[i].max_cpu_scale_freq = policy->cpuinfo.max_freq;
++		cpufreq_cpu_put(policy);
++	}
++
++	for (i = 0; i < host->num_cpus; i++) {
++		cpu = (unsigned int)host->cpu_info[i].first_cpu;
++		req = &host->cpu_info[i].min_req;
++		if (freq_qos_request_active(req))
++			continue;
++
++		policy = cpufreq_cpu_get(cpu);
++		if (!policy)
++			goto rollback;
++
++		ret = freq_qos_add_request(&policy->constraints, req,
++					   FREQ_QOS_MIN,
++					   FREQ_QOS_MIN_DEFAULT_VALUE);
++		cpufreq_cpu_put(policy);
++		if (ret < 0) {
++			dev_err(host->hba->dev,
++				"Failed to add freq qos req(%u), err=%d\n",
++				cpu, ret);
++			goto rollback;
++		}
++	}
++
++	host->cpufreq_qos_ready = true;
++	return true;
++
++rollback:
++	if (ufs_qcom_release_freq_qos(host))
++		dev_err(host->hba->dev, "Failed to release frequency QoS requests\n");
++	return false;
+ }
+ 
+ /**
+@@ -1966,7 +1976,7 @@
+ 		else
+ 			freq_val = host->cpu_info[i].min_cpu_scale_freq;
+ 
+-		err = ufs_qcom_mod_min_cpufreq(host->cpu_info[i].first_cpu, freq_val);
++		err = ufs_qcom_mod_min_cpufreq(&host->cpu_info[i], freq_val);
+ 		if (err < 0) {
+ 			dev_err(host->hba->dev, "fail set cpufreq-fmin,freq_val=%u,cpu=%u,err=%d\n",
+ 				freq_val, host->cpu_info[i].first_cpu, err);
+@@ -3166,28 +3176,28 @@
+ 	int cpu;
+ 	unsigned long flags;
+ 
+-	if (!host->ufs_qos)
+-		return;
+-	cpu = tag_to_cpu(hba, tag);
+-	if (cpu < 0)
+-		return;
+-	qcg = cpu_to_group(host->ufs_qos, cpu);
+-	if (!qcg)
+-		return;
+-
+-	if (qcg->perf_core && !host->cpufreq_dis)
+-		atomic_inc(&host->num_reqs_threshold);
+-
+-	if (READ_ONCE(qcg->voted) && !READ_ONCE(qcg->vote_dirty)) {
+-		dev_dbg(qcg->host->hba->dev, "%s: qcg: %p | Mask: 0x%lx - Already voted - return\n",
+-			__func__, qcg, qcg->mask.bits[0]);
+-		return;
+-	}
+-	spin_lock_irqsave(&host->qos_admission_lock, flags);
+-	if (ufs_qcom_qos_admitted(host))
+-		queue_work(host->ufs_qos->workq, &qcg->vwork);
+-	spin_unlock_irqrestore(&host->qos_admission_lock, flags);
+-	dev_dbg(hba->dev, "Queued QoS work- cpu: %d\n", cpu);
++	spin_lock_irqsave(&host->qos_admission_lock, flags);
++	if (!ufs_qcom_qos_admitted(host))
++		goto out;
++	cpu = tag_to_cpu(hba, tag);
++	if (cpu < 0)
++		goto out;
++	qcg = cpu_to_group(host->ufs_qos, cpu);
++	if (!qcg)
++		goto out;
++
++	if (qcg->perf_core && !host->cpufreq_dis)
++		atomic_inc(&host->num_reqs_threshold);
++
++	if (READ_ONCE(qcg->voted) && !READ_ONCE(qcg->vote_dirty)) {
++		dev_dbg(qcg->host->hba->dev, "%s: qcg: %p | Mask: 0x%lx - Already voted - return\n",
++			__func__, qcg, qcg->mask.bits[0]);
++		goto out;
++	}
++	queue_work(host->ufs_qos->workq, &qcg->vwork);
++	dev_dbg(hba->dev, "Queued QoS work- cpu: %d\n", cpu);
++out:
++	spin_unlock_irqrestore(&host->qos_admission_lock, flags);
+ }
+ 
+ static void ufs_qcom_vote_work(struct work_struct *work)
+@@ -3231,10 +3241,10 @@
+ 		INIT_WORK(&qcg->vwork, ufs_qcom_vote_work);
+ 	}
+ 
+-	qr->workq = create_singlethread_workqueue("qc_ufs_qos_swq");
+-	if (qr->workq) {
+-		if (!host->cpufreq_dis) {
+-			INIT_DELAYED_WORK(&host->fwork, ufs_qcom_cpufreq_dwork);
++	INIT_DELAYED_WORK(&host->fwork, ufs_qcom_cpufreq_dwork);
++	qr->workq = create_singlethread_workqueue("qc_ufs_qos_swq");
++	if (qr->workq) {
++		if (!host->cpufreq_dis) {
+ 			ufs_qcom_try_cpufreq_qos_init(host);
+ 		}
+ 		return 0;
+@@ -4355,10 +4365,42 @@
+ 	return err;
+ }
+ 
+-static void ufs_qcom_exit(struct ufs_hba *hba)
+-{
+-	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+-
++static void ufs_qcom_qos_teardown(struct ufs_qcom_host *host)
++{
++	struct ufs_qcom_qos_req *qr = host->ufs_qos;
++	struct qos_cpu_group *qcg;
++	int i;
++
++	ufs_qcom_qos_barrier(host, true, true, true);
++	if (qr) {
++		cancel_delayed_work_sync(&host->fwork);
++		for (i = 0, qcg = qr->qcg; i < qr->num_groups; i++, qcg++)
++			cancel_work_sync(&qcg->vwork);
++		destroy_workqueue(qr->workq);
++		/* Core has removed SCSI and drained its clock and EH workers. */
++		host->ufs_qos = NULL;
++		for (i = 0, qcg = qr->qcg; i < qr->num_groups; i++, qcg++) {
++			if (remove_group_qos(qcg))
++				dev_err(host->hba->dev, "QoS removal failed; retaining request storage\n");
++			else
++				kfree(qcg->qos_req);
++			kfree(qcg->votes);
++		}
++		kfree(qr->qcg);
++		kfree(qr);
++	}
++
++	if (ufs_qcom_release_freq_qos(host))
++		dev_err(host->hba->dev, "Frequency QoS removal failed; retaining request storage\n");
++	/* cpu_info lifetime still depends on the legacy CPUHP callback audit. */
++	host->cpufreq_dis = true;
++}
++
++static void ufs_qcom_exit(struct ufs_hba *hba)
++{
++	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
++
++	ufs_qcom_qos_teardown(host);
+ 	ufs_qcom_disable_lane_clks(host);
+ 	ufs_qcom_phy_power_off(hba);
+ 	phy_exit(host->generic_phy);
+@@ -6594,30 +6636,18 @@
+ {
+ 	struct ufs_hba *hba;
+ 	struct ufs_qcom_host *host;
+-	struct ufs_qcom_qos_req *r;
+-	struct qos_cpu_group *qcg;
+-	int i;
+-
+-	if (!is_bootdevice_ufs) {
+-		dev_info(&pdev->dev, "UFS is not boot dev.\n");
+-		return;
+-	}
+-
+-	hba =  platform_get_drvdata(pdev);
+-	host = ufshcd_get_variant(hba);
+-
+-	if (host->ufs_qos) {
+-		r = host->ufs_qos;
+-		qcg = r->qcg;
+-
+-		pm_runtime_get_sync(&(pdev)->dev);
+-		ufs_qcom_qos_barrier(host, true, true, true);
+-		cancel_dwork_unvote_cpufreq(hba);
+-		for (i = 0; i < r->num_groups; i++, qcg++) {
+-			cancel_work_sync(&qcg->vwork);
+-			remove_group_qos(qcg);
+-		}
+-	}
++
++	if (!is_bootdevice_ufs) {
++		dev_info(&pdev->dev, "UFS is not boot dev.\n");
++		return;
++	}
++
++	hba =  platform_get_drvdata(pdev);
++	host = ufshcd_get_variant(hba);
++
++	if (host->ufs_qos)
++		pm_runtime_get_sync(&(pdev)->dev);
++	ufs_qcom_qos_barrier(host, true, true, true);
+ 	if (msm_minidump_enabled())
+ 		atomic_notifier_chain_unregister(&panic_notifier_list,
+ 				&host->ufs_qcom_panic_nb);
+diff --git a/drivers/ufs/host/ufs-qcom.h b/drivers/ufs/host/ufs-qcom.h
+--- a/drivers/ufs/host/ufs-qcom.h
++++ b/drivers/ufs/host/ufs-qcom.h
+@@ -479,6 +479,7 @@
+ 	unsigned int max_cpu_scale_freq;
+ 	cpumask_t default_cluster_mask;
+ 	cpumask_t available_cluster_mask;
++	struct freq_qos_request min_req;
+ };
+ 
+ struct ufs_qcom_dev_params {
