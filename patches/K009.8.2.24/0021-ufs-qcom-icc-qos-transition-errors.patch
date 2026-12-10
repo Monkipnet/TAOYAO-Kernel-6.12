@@ -1,0 +1,282 @@
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -2726,28 +2726,31 @@
+ 		host->caps |= UFS_QCOM_CAP_SHARED_ICE;
+ }
+ 
+-static int ufs_qcom_unvote_qos_all(struct ufs_hba *hba)
+-{
+-	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+-	struct ufs_qcom_qos_req *ufs_qos_req = host->ufs_qos;
+-	struct qos_cpu_group *qcg;
+-	int err = 0, i;
+-
+-	if (!host->ufs_qos)
+-		return 0;
+-
+-	qcg = ufs_qos_req->qcg;
+-	for (i = 0; i < ufs_qos_req->num_groups; i++, qcg++) {
+-		flush_work(&qcg->vwork);
+-		if (!qcg->voted)
+-			continue;
+-		err = ufs_qcom_update_qos_constraints(qcg, QOS_MAX);
+-		if (err)
+-			dev_err(hba->dev, "Failed (%d) removing qos grp(%d)\n",
+-				err, i);
+-	}
+-	return err;
+-}
++static int ufs_qcom_unvote_qos_all(struct ufs_hba *hba)
++{
++	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
++	struct ufs_qcom_qos_req *ufs_qos_req = host->ufs_qos;
++	struct qos_cpu_group *qcg;
++	int err, first_err = 0, i;
++
++	if (!host->ufs_qos)
++		return 0;
++
++	qcg = ufs_qos_req->qcg;
++	for (i = 0; i < ufs_qos_req->num_groups; i++, qcg++) {
++		flush_work(&qcg->vwork);
++		if (!qcg->voted)
++			continue;
++		err = ufs_qcom_update_qos_constraints(qcg, QOS_MAX);
++		if (err) {
++			if (!first_err)
++				first_err = err;
++			dev_err(hba->dev, "Failed (%d) removing qos grp(%d)\n",
++				err, i);
++		}
++	}
++	return first_err;
++}
+ 
+ static void ufs_qcom_wait_for_cq_hp_update(struct ufs_hba *hba)
+ {
+@@ -2801,111 +2804,119 @@
+ 	return 0;
+ }
+ 
+-static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
+-				 enum ufs_notify_change_status status)
+-{
+-	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+-	int err = 0;
+-	struct phy *phy;
+-	u32 mode;
+-
+-	/*
+-	 * In case ufs_qcom_init() is not yet done, simply ignore.
+-	 * This ufs_qcom_setup_clocks() shall be called from
+-	 * ufs_qcom_init() after init is done.
+-	 */
+-	if (!host)
+-		return 0;
+-
+-	phy =  host->generic_phy;
+-	switch (status) {
+-	case PRE_CHANGE:
+-		if (on) {
+-			ufs_qcom_icc_update_bw(host);
+-			if (ufs_qcom_is_link_hibern8(hba)) {
+-				err = ufs_qcom_enable_lane_clks(host);
+-				if (err) {
+-					dev_err(hba->dev, "%s: enable lane clks failed, ret=%d\n",
+-							__func__, err);
+-					return err;
+-				}
+-				ufs_qcom_phy_set_src_clk_h8_exit(phy);
+-			}
+-
+-			err = ufs_qcom_enable_ref_unipro_clks(host);
+-			if (err)
+-				return err;
+-		} else {
+-			if (!ufs_qcom_is_link_active(hba)) {
+-				ufs_qcom_wait_for_cq_hp_update(hba);
+-				if (host->core_unipro_clki->enabled) {
+-					clk_disable_unprepare(host->core_unipro_clki->clk);
+-					host->core_unipro_clki->enabled = false;
+-				}
+-
+-				err = ufs_qcom_phy_power_off(hba);
+-				if (err) {
+-					dev_err(hba->dev, "%s: phy power off failed, ret=%d\n",
+-						__func__, err);
+-					return err;
+-				}
+-				ufs_qcom_dev_ref_clk_ctrl(host, false);
+-
+-				if (host->ref_clki->enabled) {
+-					clk_disable_unprepare(host->ref_clki->clk);
+-					host->ref_clki->enabled = false;
+-				}
+-			}
+-		}
+-		break;
+-	case POST_CHANGE:
+-		if (!on) {
+-			if ((ufs_qcom_is_link_hibern8(hba)) || (ufs_qcom_is_link_off(hba))) {
+-				ufs_qcom_phy_set_src_clk_h8_enter(phy);
+-				/*
+-				 * As XO is set to the source of lane clocks, hence
+-				 * disable lane clocks to unvote on XO and allow XO shutdown
+-				 */
+-				ufs_qcom_disable_lane_clks(host);
+-			}
+-
+-			ufs_qcom_icc_set_bw(host, ufs_qcom_bw_table[MODE_MIN][0][0].mem_bw,
+-				ufs_qcom_bw_table[MODE_MIN][0][0].cfg_bw);
+-
+-			err = ufs_qcom_unvote_qos_all(hba);
+-			cancel_dwork_unvote_cpufreq(hba);
+-			idle_start = ktime_get();
+-		} else {
+-			err = ufs_qcom_phy_power_on(hba);
+-			if (err) {
+-				dev_err(hba->dev, "%s: phy power on failed, ret = %d\n",
+-						 __func__, err);
+-				return err;
+-			}
+-
+-			if (ufshcd_is_hs_mode(&hba->pwr_info))
+-				ufs_qcom_dev_ref_clk_ctrl(host, true);
+-
+-			for (mode = 0; mode < UFS_QCOM_BER_MODE_MAX; mode++)
+-				idle_time[mode] += ktime_to_ms(ktime_sub(ktime_get(),
+-									idle_start));
+-
+-			if (!host->cpufreq_dis && !atomic_read(&host->therm_mitigation) &&
+-			    host->ufs_qos) {
+-				queue_delayed_work(host->ufs_qos->workq, &host->fwork,
+-						   msecs_to_jiffies(host->boost_monitor_timer));
+-			}
+-		}
+-		if (!err)
+-			atomic_set(&host->clks_on, on);
+-		break;
+-	}
+-	ufs_qcom_log_str(host, "#,%d,%d,%d\n", status, on, err);
+-	if (host->dbg_en)
+-		trace_ufs_qcom_setup_clocks(dev_name(hba->dev), status, on, err);
+-
+-	return err;
+-}
++static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
++				 enum ufs_notify_change_status status)
++{
++	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
++	int err = 0, qos_err;
++	struct phy *phy;
++	u32 mode;
++
++	/*
++	 * In case ufs_qcom_init() is not yet done, simply ignore.
++	 * This ufs_qcom_setup_clocks() shall be called from
++	 * ufs_qcom_init() after init is done.
++	 */
++	if (!host)
++		return 0;
++
++	phy =  host->generic_phy;
++	switch (status) {
++	case PRE_CHANGE:
++		/* Diagnostic readiness is not valid during a transition. */
++		atomic_set(&host->clks_on, false);
++		if (on) {
++			err = ufs_qcom_icc_update_bw(host);
++			if (err)
++				return err;
++			if (ufs_qcom_is_link_hibern8(hba)) {
++				err = ufs_qcom_enable_lane_clks(host);
++				if (err) {
++					dev_err(hba->dev, "%s: enable lane clks failed, ret=%d\n",
++							__func__, err);
++					return err;
++				}
++				ufs_qcom_phy_set_src_clk_h8_exit(phy);
++			}
++
++			err = ufs_qcom_enable_ref_unipro_clks(host);
++			if (err)
++				return err;
++		} else {
++			if (!ufs_qcom_is_link_active(hba)) {
++				ufs_qcom_wait_for_cq_hp_update(hba);
++				if (host->core_unipro_clki->enabled) {
++					clk_disable_unprepare(host->core_unipro_clki->clk);
++					host->core_unipro_clki->enabled = false;
++				}
++
++				err = ufs_qcom_phy_power_off(hba);
++				if (err) {
++					dev_err(hba->dev, "%s: phy power off failed, ret=%d\n",
++						__func__, err);
++					return err;
++				}
++				ufs_qcom_dev_ref_clk_ctrl(host, false);
++
++				if (host->ref_clki->enabled) {
++					clk_disable_unprepare(host->ref_clki->clk);
++					host->ref_clki->enabled = false;
++				}
++			}
++		}
++		break;
++	case POST_CHANGE:
++		atomic_set(&host->clks_on, false);
++		if (!on) {
++			if ((ufs_qcom_is_link_hibern8(hba)) || (ufs_qcom_is_link_off(hba))) {
++				ufs_qcom_phy_set_src_clk_h8_enter(phy);
++				/*
++				 * As XO is set to the source of lane clocks, hence
++				 * disable lane clocks to unvote on XO and allow XO shutdown
++				 */
++				ufs_qcom_disable_lane_clks(host);
++			}
++
++			err = ufs_qcom_icc_set_bw(host, ufs_qcom_bw_table[MODE_MIN][0][0].mem_bw,
++				ufs_qcom_bw_table[MODE_MIN][0][0].cfg_bw);
++
++			/* Finish independent cleanup; never hide the first failure. */
++			qos_err = ufs_qcom_unvote_qos_all(hba);
++			if (!err)
++				err = qos_err;
++			cancel_dwork_unvote_cpufreq(hba);
++			idle_start = ktime_get();
++		} else {
++			err = ufs_qcom_phy_power_on(hba);
++			if (err) {
++				dev_err(hba->dev, "%s: phy power on failed, ret = %d\n",
++						 __func__, err);
++				return err;
++			}
++
++			if (ufshcd_is_hs_mode(&hba->pwr_info))
++				ufs_qcom_dev_ref_clk_ctrl(host, true);
++
++			for (mode = 0; mode < UFS_QCOM_BER_MODE_MAX; mode++)
++				idle_time[mode] += ktime_to_ms(ktime_sub(ktime_get(),
++									idle_start));
++
++			if (!host->cpufreq_dis && !atomic_read(&host->therm_mitigation) &&
++			    host->ufs_qos) {
++				queue_delayed_work(host->ufs_qos->workq, &host->fwork,
++						   msecs_to_jiffies(host->boost_monitor_timer));
++			}
++		}
++		if (!err)
++			atomic_set(&host->clks_on, on);
++		break;
++	}
++	ufs_qcom_log_str(host, "#,%d,%d,%d\n", status, on, err);
++	if (host->dbg_en)
++		trace_ufs_qcom_setup_clocks(dev_name(hba->dev), status, on, err);
++
++	return err;
++}
+ 
+ static int
+ ufs_qcom_reset_assert(struct reset_controller_dev *rcdev, unsigned long id)
