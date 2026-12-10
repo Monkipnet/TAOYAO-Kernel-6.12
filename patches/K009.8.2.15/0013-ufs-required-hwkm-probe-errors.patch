@@ -1,0 +1,79 @@
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -643,7 +643,15 @@
+ 	struct device *dev = hba->dev;
+ 	struct qcom_ice *ice;
+ 
+-	ice = of_qcom_ice_get(dev);
++	bool required = of_property_read_bool(dev->of_node, "qcom,ice-use-hwkm");
++
++	ice = of_qcom_ice_get(dev);
++	if (required) {
++		if (IS_ERR(ice))
++			return PTR_ERR(ice);
++		if (!ice || !qcom_ice_hwkm_supported(ice))
++			return -EOPNOTSUPP;
++	}
+ 	if (ice == ERR_PTR(-EOPNOTSUPP)) {
+ 		dev_warn(dev, "Disabling inline encryption support\n");
+ 		ice = NULL;
+@@ -727,6 +735,35 @@
+ }
+ #endif
+ 
++/* A controller explicitly configured for HWKM must not silently lose it. */
++static int ufs_qcom_init_crypto_profile(struct ufs_qcom_host *host)
++{
++	struct ufs_hba *hba = host->hba;
++	bool required = of_property_read_bool(hba->dev->of_node,
++					      "qcom,ice-use-hwkm");
++	int err;
++
++	err = ufs_qcom_ice_init(host);
++	if (err)
++		return err;
++
++	err = ufshcd_qti_hba_init_crypto_capabilities(hba);
++	if (err)
++		return err;
++
++	if (!required)
++		return 0;
++
++#if IS_ENABLED(CONFIG_SCSI_UFS_CRYPTO_QTI) && defined(CONFIG_SCSI_UFS_CRYPTO)
++	if ((hba->caps & UFSHCD_CAP_CRYPTO) &&
++	    (hba->crypto_profile.key_types_supported & BLK_CRYPTO_KEY_TYPE_HW_WRAPPED) &&
++	    hba->crypto_profile.num_slots &&
++	    hba->crypto_profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS])
++		return 0;
++#endif
++	return -EOPNOTSUPP;
++}
++
+ static int ufs_qcom_host_clk_get(struct device *dev,
+ 		const char *name, struct clk **clk_out, bool optional)
+ {
+@@ -4132,17 +4169,11 @@
+ 	if (err)
+ 		dev_err(hba->dev, "Shared ICE Init failed, ret=%d\n", err);
+ 
+-	err = ufs_qcom_ice_init(host);
+-	if (err)
+-		goto out_variant_clear;
+-
+-	/*
+-	 * Instantiate crypto capabilities for wrapped keys.
+-	 * It is controlled by CONFIG_SCSI_UFS_CRYPTO_QTI.
+-	 * If this is not defined, this API would return zero and
+-	 * non-wrapped crypto capabilities will be instantiated.
+-	 */
+-	ufshcd_qti_hba_init_crypto_capabilities(hba);
++	err = ufs_qcom_init_crypto_profile(host);
++	if (err) {
++		dev_err_probe(dev, err, "UFS crypto profile initialization failed\n");
++		goto out_disable_parent_vreg;
++	}
+ 
+ 	/* enable the device ref clock for HS mode*/
+ 	if (ufshcd_is_hs_mode(&hba->pwr_info))
