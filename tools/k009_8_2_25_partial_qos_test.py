@@ -29,7 +29,7 @@ struct ufs_hba {struct device *dev;struct ufs_qcom_host *host;};
 struct qos_cpu_group {struct ufs_qcom_host *host;struct dev_pm_qos_request *qos_req;unsigned int *votes,curr_vote;int mask;bool voted,vote_dirty;int vwork;};
 struct ufs_qcom_qos_req {struct qos_cpu_group *qcg;int num_groups;void *workq;};
 struct cpu_freq_info {unsigned int first_cpu,min_cpu_scale_freq,max_cpu_scale_freq;};
-struct ufs_qcom_host {struct ufs_hba *hba;struct icc_path *icc_ddr,*icc_cpu;int icc_vote_lock;u32 icc_mem_vote,icc_peak_vote;struct ufs_qcom_qos_req *ufs_qos;bool dbg_en,cpufreq_dis,cpufreq_qos_ready,cur_freq_vote;int num_reqs_threshold,num_cpus,max_boost_thres,min_boost_thres,boost_monitor_timer;struct cpu_freq_info *cpu_info;struct delayed_work fwork;};
+struct ufs_qcom_host {struct ufs_hba *hba;struct icc_path *icc_ddr,*icc_cpu;int icc_vote_lock;u32 icc_mem_vote,icc_peak_vote;struct ufs_qcom_qos_req *ufs_qos;bool dbg_en,cpufreq_dis,cpufreq_qos_ready,cur_freq_vote;int num_reqs_threshold,num_cpus,boost_monitor_timer;unsigned int max_boost_thres,min_boost_thres;struct cpu_freq_info *cpu_info;struct delayed_work fwork;};
 static int logs,flushes,cancels,queued,freqerr[3],freqcalls[3],freqval[3];
 #define dev_err(...) do{logs++;}while(0)
 #define dev_dbg(...) ((void)0)
