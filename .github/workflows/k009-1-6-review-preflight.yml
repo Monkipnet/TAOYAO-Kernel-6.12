@@ -1,0 +1,140 @@
+name: K009.1.6 integrated review preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-1-6-review-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6ec98bf0d0b93f57695ca5e7007d476d30155567
+          persist-credentials: false
+      - name: Verify all original source blobs and complete ordered patch series
+        run: |
+          set -euo pipefail
+          mkdir -p review reports
+          test "$(git hash-object plans/K009.1.6-review-patchset.json)" = 6fde2222a2ff4d67e90bad9c520c2c248459508d
+          cd review
+          git init -q
+          mkdir -p "$(dirname 'drivers/usb/dwc3/dwc3-msm-core.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/usb/dwc3/dwc3-msm-core.c' -o 'drivers/usb/dwc3/dwc3-msm-core.c'
+          test "$(git hash-object 'drivers/usb/dwc3/dwc3-msm-core.c')" = c2b70479c5b799efca32f914dfc2407a04fbc2a8
+          mkdir -p "$(dirname 'techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c' -o 'techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c'
+          test "$(git hash-object 'techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c')" = f92a17bb47762dda15f3c2eaeac71422c259eb5e
+          mkdir -p "$(dirname 'techpack/video/msm/vidc/msm_v4l2_vidc.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/techpack/video/msm/vidc/msm_v4l2_vidc.c' -o 'techpack/video/msm/vidc/msm_v4l2_vidc.c'
+          test "$(git hash-object 'techpack/video/msm/vidc/msm_v4l2_vidc.c')" = 33da5b35d7447b204e9d4e1c81b9e3c3fbae25d6
+          mkdir -p "$(dirname 'techpack/graphics/adreno.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/techpack/graphics/adreno.c' -o 'techpack/graphics/adreno.c'
+          test "$(git hash-object 'techpack/graphics/adreno.c')" = 85bb45af83054651ce5d85612dd1c3318054305f
+          mkdir -p "$(dirname 'drivers/soc/qcom/hwkm.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/soc/qcom/hwkm.c' -o 'drivers/soc/qcom/hwkm.c'
+          test "$(git hash-object 'drivers/soc/qcom/hwkm.c')" = d89868e8508d308b543e17e8138fc6da3df27ab3
+          mkdir -p "$(dirname 'drivers/soc/qcom/hwkm_v1.h')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/soc/qcom/hwkm_v1.h' -o 'drivers/soc/qcom/hwkm_v1.h'
+          test "$(git hash-object 'drivers/soc/qcom/hwkm_v1.h')" = 444779561d2a80a84a028b0110758d84d8193cc0
+          mkdir -p "$(dirname 'drivers/soc/qcom/ice.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/soc/qcom/ice.c' -o 'drivers/soc/qcom/ice.c'
+          test "$(git hash-object 'drivers/soc/qcom/ice.c')" = bafe639383e20f928c46cafbec2ee1f0c2bc33ea
+          mkdir -p "$(dirname 'block/blk-crypto-profile.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/block/blk-crypto-profile.c' -o 'block/blk-crypto-profile.c'
+          test "$(git hash-object 'block/blk-crypto-profile.c')" = b516795984e7d4c3accab773576840db1e47651e
+          mkdir -p "$(dirname 'include/linux/blk-crypto-profile.h')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/include/linux/blk-crypto-profile.h' -o 'include/linux/blk-crypto-profile.h'
+          test "$(git hash-object 'include/linux/blk-crypto-profile.h')" = 229287a7f451f11928d8420294f0b550bd303e76
+          mkdir -p "$(dirname 'drivers/ufs/core/ufshcd-crypto.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/core/ufshcd-crypto.c' -o 'drivers/ufs/core/ufshcd-crypto.c'
+          test "$(git hash-object 'drivers/ufs/core/ufshcd-crypto.c')" = 439c29a1a3801784da858432b9a57163445eb3d0
+          mkdir -p "$(dirname 'drivers/ufs/core/ufshcd-crypto.h')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/core/ufshcd-crypto.h' -o 'drivers/ufs/core/ufshcd-crypto.h'
+          test "$(git hash-object 'drivers/ufs/core/ufshcd-crypto.h')" = b438730af5d651fa3b510b88d8be5167d65fef09
+          mkdir -p "$(dirname 'drivers/ufs/core/ufshcd.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/core/ufshcd.c' -o 'drivers/ufs/core/ufshcd.c'
+          test "$(git hash-object 'drivers/ufs/core/ufshcd.c')" = 4ecab2e4e586dd152db411d06a7e287c94f305a8
+          mkdir -p "$(dirname 'drivers/ufs/host/ufs-qcom.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/host/ufs-qcom.c' -o 'drivers/ufs/host/ufs-qcom.c'
+          test "$(git hash-object 'drivers/ufs/host/ufs-qcom.c')" = f2c443d79d09eeb5ae4e1a19b2d4cc30e294aabf
+          git add .
+          p='../patches/K009.8.1.10/0001-dwc3-msm-conditional-nop-phy.patch'
+          test "$(git hash-object "$p")" = fd92a41a0d543dcaa6d2479a2a06a5027fd2147c
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p='../patches/K009.8.1.11/0002-ipa-vidc-taoyao-pas-softdep.patch'
+          test "$(git hash-object "$p")" = df83f674e08c52c37fc83731fbf343af0be51d72
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p='../patches/K009.8.1.11/0003-ipa-taoyao-smmu-softdep.patch'
+          test "$(git hash-object "$p")" = 35fffc0bfd172cd6597d283c81ac4f73da797ff7
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p='../patches/K009.8.1.11/0004-adreno-taoyao-governor-softdep.patch'
+          test "$(git hash-object "$p")" = 1e7f53180aacea841333225e3c70b76012b76474
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p='../patches/K009.8.2.4/0005-hwkm-v1-readiness-and-secret-errors.patch'
+          test "$(git hash-object "$p")" = 341c06fda00e44ffafa071f9b5d9495162c0e313
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p='../patches/K009.8.2.6/0006-hwkm-v1-programming-cleanup.patch'
+          test "$(git hash-object "$p")" = 89cafbfa6fa3f1aff0f9f4099fb1b0133a339071
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p='../patches/K009.8.2.7/0007-blk-crypto-invalidate-failed-idle-replacement.patch'
+          test "$(git hash-object "$p")" = d245c9b78fe071299a9050ffbe03bf93cf437d79
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p='../patches/K009.8.2.8/0008-ufs-checked-key-reprogramming.patch'
+          test "$(git hash-object "$p")" = 039c78c200a21476d5a009aad08f66a75c2b844e
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p='../patches/K009.8.2.9/0009-ufs-ice-hce-error-propagation.patch'
+          test "$(git hash-object "$p")" = 7b92c6390d35211bc74edcc1c0c135e59bfd351e
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p='../patches/K009.8.2.10/0010-ice-bist-readiness-clock-rollback.patch'
+          test "$(git hash-object "$p")" = 1552ffbf7fc432a67bae5ba299a2fc8abedac95c
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p='../patches/K009.8.2.11/0011-blk-crypto-runtime-pm-errors.patch'
+          test "$(git hash-object "$p")" = 79452586244fef1f92393f274a126722432915d0
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p='../patches/K009.8.2.12/0012-hwkm-first-use-tpkey-readiness.patch'
+          test "$(git hash-object "$p")" = 0bd0a75e200886bed4a5f2c8b11fc0ad58b5a8df
+          git apply --index --check "$p"
+          git apply --index "$p"
+          git diff --cached --check
+          git ls-files -s > ../reports/patched-blobs.txt
+          git diff --cached --stat > ../reports/patch-stat.txt
+          touch ../reports/patch-apply.pass
+      - name: Execute all current host suites on the same patched sources
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_12_hwkm_first_use_test.py review/drivers/soc/qcom/hwkm.c | tee reports/suite-1.log
+          grep -Fx '28 HWKM first-use host checks PASS; no hardware or kernel compilation' reports/suite-1.log
+          python3 tools/k009_8_2_6_hwkm_program_test.py review/drivers/soc/qcom/hwkm.c | tee reports/suite-2.log
+          grep -Fx '13 programming host checks PASS; no hardware or kernel compilation' reports/suite-2.log
+          python3 tools/k009_8_2_10_ice_bist_test.py review/drivers/soc/qcom/ice.c | tee reports/suite-3.log
+          grep -Fx '12 ICE BIST host checks PASS; no hardware or kernel compilation' reports/suite-3.log
+          python3 tools/k009_8_2_11_runtime_pm_test.py review/block/blk-crypto-profile.c | tee reports/suite-4.log
+          grep -Fx '18 cache and PM host checks PASS; no hardware or kernel compilation' reports/suite-4.log
+          python3 tools/k009_8_2_8_ufs_replay_test.py review | tee reports/suite-5.log
+          grep -Fx '12 UFS replay host checks PASS; no hardware or kernel compilation' reports/suite-5.log
+          python3 tools/k009_8_2_9_ice_hce_test.py review | tee reports/suite-6.log
+          grep -Fx '13 ICE HCE host checks PASS; no hardware or kernel compilation' reports/suite-6.log
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.1.6-integrated-review-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
