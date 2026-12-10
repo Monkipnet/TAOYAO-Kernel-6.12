@@ -1,0 +1,42 @@
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -1598,11 +1598,9 @@
+ 	if (ret)
+ 		goto out;
+ 
+-	ret = ufs_qcom_config_vreg(dev, vreg, false);
+-	if (ret)
+-		goto out;
+-
+-	vreg->enabled = false;
++	/* The enable reference is gone even if the load vote fails. */
++	vreg->enabled = false;
++	ret = ufs_qcom_config_vreg(dev, vreg, false);
+ out:
+ 	return ret;
+ }
+@@ -2135,12 +2133,17 @@
+ 	int err;
+ 
+ 	if (host->vddp_ref_clk && (hba->rpm_lvl > UFS_PM_LVL_3 ||
+-				   hba->spm_lvl > UFS_PM_LVL_3))
+-		ufs_qcom_enable_vreg(hba->dev,
+-				      host->vddp_ref_clk);
+-
+-	if (host->parent_vreg)
+-		ufs_qcom_enable_vreg(hba->dev, host->parent_vreg);
++				   hba->spm_lvl > UFS_PM_LVL_3)) {
++		err = ufs_qcom_enable_vreg(hba->dev, host->vddp_ref_clk);
++		if (err)
++			return err;
++	}
++
++	if (host->parent_vreg) {
++		err = ufs_qcom_enable_vreg(hba->dev, host->parent_vreg);
++		if (err)
++			return err;
++	}
+ 
+ 	err = ufs_qcom_ice_resume(host);
+ 	if (err)
