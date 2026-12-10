@@ -1,0 +1,55 @@
+name: K009.8.2.11 Runtime PM review
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-11-runtime-pm-review.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 03adf7e8fd4de50d463398838cb0cbaee98ba3db
+          persist-credentials: false
+      - name: Verify pinned source and apply cache replay and PM changes
+        run: |
+          set -euo pipefail
+          mkdir -p review/block reports
+          cd review
+          git init -q
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/block/blk-crypto-profile.c -o block/blk-crypto-profile.c
+          test "$(git hash-object block/blk-crypto-profile.c)" = b516795984e7d4c3accab773576840db1e47651e
+          git add .
+          p=../patches/K009.8.2.7/0007-blk-crypto-invalidate-failed-idle-replacement.patch
+          test "$(git hash-object "$p")" = d245c9b78fe071299a9050ffbe03bf93cf437d79
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p=../patches/K009.8.2.8/0008-ufs-checked-key-reprogramming.patch
+          test "$(git hash-object "$p")" = 039c78c200a21476d5a009aad08f66a75c2b844e
+          git apply --include=block/blk-crypto-profile.c --index --check "$p"
+          git apply --include=block/blk-crypto-profile.c --index "$p"
+          p=../patches/K009.8.2.11/0011-blk-crypto-runtime-pm-errors.patch
+          test "$(git hash-object "$p")" = 79452586244fef1f92393f274a126722432915d0
+          git apply --index --check "$p"
+          git apply --index "$p"
+          git diff --cached --check
+          git hash-object block/blk-crypto-profile.c > ../reports/patched-blob.txt
+          touch ../reports/patch-apply.pass
+      - name: Test exact PM and key cache functions
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_11_runtime_pm_test.py review/block/blk-crypto-profile.c | tee reports/runtime-pm-tests.log
+          grep -Fx '18 cache and PM host checks PASS; no hardware or kernel compilation' reports/runtime-pm-tests.log
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.11-runtime-PM-review-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
