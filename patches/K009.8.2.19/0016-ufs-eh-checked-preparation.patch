@@ -1,0 +1,138 @@
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -6633,39 +6633,75 @@
+-static void ufshcd_err_handling_prepare(struct ufs_hba *hba)
+-{
+-	/*
+-	 * A WLUN resume failure could potentially lead to the HBA being
+-	 * runtime suspended, so take an extra reference on hba->dev.
+-	 */
+-	pm_runtime_get_sync(hba->dev);
+-	ufshcd_rpm_get_sync(hba);
+-	if (pm_runtime_status_suspended(&hba->ufs_device_wlun->sdev_gendev) ||
+-	    hba->is_sys_suspended) {
+-		enum ufs_pm_op pm_op;
+-
+-		/*
+-		 * Don't assume anything of resume, if
+-		 * resume fails, irq and clocks can be OFF, and powers
+-		 * can be OFF or in LPM.
+-		 */
+-		ufshcd_setup_hba_vreg(hba, true);
+-		ufshcd_enable_irq(hba);
+-		ufshcd_setup_vreg(hba, true);
+-		ufshcd_config_vreg_hpm(hba, hba->vreg_info.vccq);
+-		ufshcd_config_vreg_hpm(hba, hba->vreg_info.vccq2);
+-		ufshcd_hold(hba);
+-		if (!ufshcd_is_clkgating_allowed(hba))
+-			ufshcd_setup_clocks(hba, true);
+-		pm_op = hba->is_sys_suspended ? UFS_SYSTEM_PM : UFS_RUNTIME_PM;
+-		ufshcd_vops_resume(hba, pm_op);
+-	} else {
+-		ufshcd_hold(hba);
+-		if (ufshcd_is_clkscaling_supported(hba) &&
+-		    hba->clk_scaling.is_enabled)
+-			ufshcd_suspend_clkscaling(hba);
+-		ufshcd_clk_scaling_allow(hba, false);
+-	}
+-	ufshcd_scsi_block_requests(hba);
+-	/* Wait for ongoing ufshcd_queuecommand() calls to finish. */
+-	blk_mq_wait_quiesce_done(&hba->host->tag_set);
+-	cancel_work_sync(&hba->eeh_work);
+-}
++static int ufshcd_err_handling_prepare(struct ufs_hba *hba)
++{
++	int ret, wlun_ret;
++	unsigned long flags;
++	bool held = false;
++
++	/*
++	 * A WLUN resume failure could potentially lead to the HBA being
++	 * runtime suspended, so take an extra reference on hba->dev.
++	 */
++	ret = pm_runtime_get_sync(hba->dev);
++	wlun_ret = ufshcd_rpm_get_sync(hba);
++	if (pm_runtime_status_suspended(&hba->ufs_device_wlun->sdev_gendev) ||
++	    hba->is_sys_suspended) {
++		enum ufs_pm_op pm_op;
++
++		/*
++		 * Don't assume anything of resume, if
++		 * resume fails, irq and clocks can be OFF, and powers
++		 * can be OFF or in LPM.
++		 */
++		ret = ufshcd_setup_hba_vreg(hba, true);
++		if (ret)
++			goto failed;
++		ufshcd_enable_irq(hba);
++		ret = ufshcd_setup_vreg(hba, true);
++		if (ret)
++			goto failed;
++		ret = ufshcd_config_vreg_hpm(hba, hba->vreg_info.vccq);
++		if (ret)
++			goto failed;
++		ret = ufshcd_config_vreg_hpm(hba, hba->vreg_info.vccq2);
++		if (ret)
++			goto failed;
++		ufshcd_hold(hba);
++		held = true;
++		if (!ufshcd_is_clkgating_allowed(hba)) {
++			ret = ufshcd_setup_clocks(hba, true);
++			if (ret)
++				goto failed;
++		}
++		pm_op = hba->is_sys_suspended ? UFS_SYSTEM_PM : UFS_RUNTIME_PM;
++		ret = ufshcd_vops_resume(hba, pm_op);
++		if (ret)
++			goto failed;
++	} else {
++		/* No suspended-state recovery path is available here. */
++		if (ret < 0 || wlun_ret < 0) {
++			ret = ret < 0 ? ret : wlun_ret;
++			goto failed;
++		}
++		ufshcd_hold(hba);
++		if (ufshcd_is_clkscaling_supported(hba) &&
++		    hba->clk_scaling.is_enabled)
++			ufshcd_suspend_clkscaling(hba);
++		ufshcd_clk_scaling_allow(hba, false);
++	}
++	ufshcd_scsi_block_requests(hba);
++	/* Wait for ongoing ufshcd_queuecommand() calls to finish. */
++	blk_mq_wait_quiesce_done(&hba->host->tag_set);
++	cancel_work_sync(&hba->eeh_work);
++	return 0;
++
++failed:
++	/* Do not attempt controller I/O with unconfirmed power resources. */
++	spin_lock_irqsave(hba->host->host_lock, flags);
++	hba->ufshcd_state = UFSHCD_STATE_ERROR;
++	spin_unlock_irqrestore(hba->host->host_lock, flags);
++	if (held)
++		ufshcd_release(hba);
++	/* get_sync takes a usage reference even when resume fails. */
++	pm_runtime_put_noidle(&hba->ufs_device_wlun->sdev_gendev);
++	pm_runtime_put_noidle(hba->dev);
++	return ret;
++}
+@@ -6817,3 +6853,3 @@
+-	int pmc_err;
+-
+-	hba = container_of(work, struct ufs_hba, eh_work);
++	int pmc_err, prepare_err;
++
++	hba = container_of(work, struct ufs_hba, eh_work);
+@@ -6856,3 +6892,9 @@
+-	ufshcd_err_handling_prepare(hba);
+-
+-	spin_lock_irqsave(hba->host->host_lock, flags);
++	prepare_err = ufshcd_err_handling_prepare(hba);
++	if (prepare_err) {
++		dev_err(hba->dev, "%s: EH preparation failed, err %d\n",
++			__func__, prepare_err);
++		up(&hba->host_sem);
++		return;
++	}
++
++	spin_lock_irqsave(hba->host->host_lock, flags);
