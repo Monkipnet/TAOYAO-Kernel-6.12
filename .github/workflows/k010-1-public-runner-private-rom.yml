@@ -1,6 +1,10 @@
 name: K010.1 HyperOS 3 integration on public runner
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k010-1-public-runner-private-rom.yml'
 permissions:
   contents: read
   actions: read
