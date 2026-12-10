@@ -1,7 +1,10 @@
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
-@@ -6633,39 +6633,75 @@
+@@ -6630,45 +6630,81 @@
+ 	}
+ }
+ 
 -static void ufshcd_err_handling_prepare(struct ufs_hba *hba)
 -{
 -	/*
@@ -116,14 +119,26 @@ diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
 +	pm_runtime_put_noidle(hba->dev);
 +	return ret;
 +}
-@@ -6817,3 +6853,3 @@
+ 
+ static void ufshcd_err_handling_unprepare(struct ufs_hba *hba)
+ {
+@@ -6814,9 +6850,9 @@
+ 	unsigned long flags;
+ 	bool needs_restore;
+ 	bool needs_reset;
 -	int pmc_err;
 -
 -	hba = container_of(work, struct ufs_hba, eh_work);
 +	int pmc_err, prepare_err;
 +
 +	hba = container_of(work, struct ufs_hba, eh_work);
-@@ -6856,3 +6892,9 @@
+ 
+ 	dev_info(hba->dev,
+ 		 "%s started; HBA state %s; powered %d; shutting down %d; saved_err = %d; saved_uic_err = %d; force_reset = %d%s\n",
+@@ -6853,9 +6889,15 @@
+ 	}
+ 	spin_unlock_irqrestore(hba->host->host_lock, flags);
+ 
 -	ufshcd_err_handling_prepare(hba);
 -
 -	spin_lock_irqsave(hba->host->host_lock, flags);
@@ -136,3 +151,6 @@ diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
 +	}
 +
 +	spin_lock_irqsave(hba->host->host_lock, flags);
+ 	ufshcd_set_eh_in_progress(hba);
+ 	spin_unlock_irqrestore(hba->host->host_lock, flags);
+ 
