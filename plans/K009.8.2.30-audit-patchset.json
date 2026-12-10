@@ -1,0 +1,172 @@
+{
+  "stage": "K009.8.2.30",
+  "donor_repo": "Meddax/taoyao-kernel-6.12",
+  "donor_sha": "3a368eee1e16fc9193cb7c29ddf35577b4849959",
+  "review_base": "51bb62781a7b0761417753066636250dddd914b1",
+  "previous_full_build": "K009.1.6",
+  "flash_ready": false,
+  "patches": [
+    {
+      "path": "patches/K009.8.1.10/0001-dwc3-msm-conditional-nop-phy.patch",
+      "blob": "fd92a41a0d543dcaa6d2479a2a06a5027fd2147c"
+    },
+    {
+      "path": "patches/K009.8.1.11/0002-ipa-vidc-taoyao-pas-softdep.patch",
+      "blob": "df83f674e08c52c37fc83731fbf343af0be51d72"
+    },
+    {
+      "path": "patches/K009.8.1.11/0003-ipa-taoyao-smmu-softdep.patch",
+      "blob": "35fffc0bfd172cd6597d283c81ac4f73da797ff7"
+    },
+    {
+      "path": "patches/K009.8.1.11/0004-adreno-taoyao-governor-softdep.patch",
+      "blob": "1e7f53180aacea841333225e3c70b76012b76474"
+    },
+    {
+      "path": "patches/K009.8.2.4/0005-hwkm-v1-readiness-and-secret-errors.patch",
+      "blob": "341c06fda00e44ffafa071f9b5d9495162c0e313"
+    },
+    {
+      "path": "patches/K009.8.2.6/0006-hwkm-v1-programming-cleanup.patch",
+      "blob": "89cafbfa6fa3f1aff0f9f4099fb1b0133a339071"
+    },
+    {
+      "path": "patches/K009.8.2.7/0007-blk-crypto-invalidate-failed-idle-replacement.patch",
+      "blob": "d245c9b78fe071299a9050ffbe03bf93cf437d79"
+    },
+    {
+      "path": "patches/K009.8.2.8/0008-ufs-checked-key-reprogramming.patch",
+      "blob": "039c78c200a21476d5a009aad08f66a75c2b844e"
+    },
+    {
+      "path": "patches/K009.8.2.9/0009-ufs-ice-hce-error-propagation.patch",
+      "blob": "7b92c6390d35211bc74edcc1c0c135e59bfd351e"
+    },
+    {
+      "path": "patches/K009.8.2.10/0010-ice-bist-readiness-clock-rollback.patch",
+      "blob": "1552ffbf7fc432a67bae5ba299a2fc8abedac95c"
+    },
+    {
+      "path": "patches/K009.8.2.11/0011-blk-crypto-runtime-pm-errors.patch",
+      "blob": "79452586244fef1f92393f274a126722432915d0"
+    },
+    {
+      "path": "patches/K009.8.2.12/0012-hwkm-first-use-tpkey-readiness.patch",
+      "blob": "0bd0a75e200886bed4a5f2c8b11fc0ad58b5a8df"
+    },
+    {
+      "path": "patches/K009.8.2.15/0013-ufs-required-hwkm-probe-errors.patch",
+      "blob": "33a1b1d572d50e64eceea2710776534f8026e315"
+    },
+    {
+      "path": "patches/K009.8.2.17/0014-ufs-qcom-pre-clock-errors.patch",
+      "blob": "07b2a4aef8d65545fbfc75d0812a194efb79a50b"
+    },
+    {
+      "path": "patches/K009.8.2.18/0015-ufs-qcom-regulator-state-resume-errors.patch",
+      "blob": "55e9cf70a7b8893ae5f52c8926201e1c1d7aeb32"
+    },
+    {
+      "path": "patches/K009.8.2.19/0016-ufs-eh-checked-preparation.patch",
+      "blob": "f6ad920679992896d11d896bd007c9ed4ea7786f"
+    },
+    {
+      "path": "patches/K009.8.2.20/0017-ufs-core-clock-rollback-state.patch",
+      "blob": "f7eae788eb8caa62c47d43db7c0e080543a6b214"
+    },
+    {
+      "path": "patches/K009.8.2.21/0018-ufs-checked-hold-scsi-admission.patch",
+      "blob": "dcd02fe127cd5b3fb503a6a6719d9ee7bc819c9d"
+    },
+    {
+      "path": "patches/K009.8.2.22/0019-ufs-ungate-hpm-error-state.patch",
+      "blob": "d62900b6738328abdcd775c734c0aea12e022da6"
+    },
+    {
+      "path": "patches/K009.8.2.23/0020-ufs-gate-failure-recovery.patch",
+      "blob": "aaefbbe4ae2b9785873cec84255b7cd898d8795f"
+    },
+    {
+      "path": "patches/K009.8.2.24/0021-ufs-qcom-icc-qos-transition-errors.patch",
+      "blob": "fde374c2cfeedea5d880672cdc4c911c69cb98ef"
+    },
+    {
+      "path": "patches/K009.8.2.25/0022-ufs-qcom-partial-icc-qos-recovery.patch",
+      "blob": "2b1ccaea21533e949cd62c774f4cb99582cf2f26"
+    },
+    {
+      "path": "patches/K009.8.2.26/0023-ufs-qcom-hotplug-qos-retry.patch",
+      "blob": "66ad4903523cf0688c357b822f154b6da855f599"
+    },
+    {
+      "path": "patches/K009.8.2.27/0024-ufs-qcom-qos-admission-cleanup.patch",
+      "blob": "18851397f2e60c2002d739ea5ed3b374a388a4fd"
+    },
+    {
+      "path": "patches/K009.8.2.28/0025-ufs-qcom-freq-ownership-teardown.patch",
+      "blob": "595db173e6ad546cc80abe92aea61319b522d4e2"
+    },
+    {
+      "path": "patches/K009.8.2.29/0026-ufs-qcom-cpuhp-lifetime.patch",
+      "blob": "b2ba5d42733a10b64fb0eb594114eea117c876c7"
+    }
+  ],
+  "sources": [
+    {
+      "path": "drivers/usb/dwc3/dwc3-msm-core.c",
+      "blob": "c2b70479c5b799efca32f914dfc2407a04fbc2a8"
+    },
+    {
+      "path": "techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c",
+      "blob": "f92a17bb47762dda15f3c2eaeac71422c259eb5e"
+    },
+    {
+      "path": "techpack/video/msm/vidc/msm_v4l2_vidc.c",
+      "blob": "33da5b35d7447b204e9d4e1c81b9e3c3fbae25d6"
+    },
+    {
+      "path": "techpack/graphics/adreno.c",
+      "blob": "85bb45af83054651ce5d85612dd1c3318054305f"
+    },
+    {
+      "path": "drivers/soc/qcom/hwkm.c",
+      "blob": "d89868e8508d308b543e17e8138fc6da3df27ab3"
+    },
+    {
+      "path": "drivers/soc/qcom/hwkm_v1.h",
+      "blob": "444779561d2a80a84a028b0110758d84d8193cc0"
+    },
+    {
+      "path": "drivers/soc/qcom/ice.c",
+      "blob": "bafe639383e20f928c46cafbec2ee1f0c2bc33ea"
+    },
+    {
+      "path": "block/blk-crypto-profile.c",
+      "blob": "b516795984e7d4c3accab773576840db1e47651e"
+    },
+    {
+      "path": "include/linux/blk-crypto-profile.h",
+      "blob": "229287a7f451f11928d8420294f0b550bd303e76"
+    },
+    {
+      "path": "drivers/ufs/core/ufshcd-crypto.c",
+      "blob": "439c29a1a3801784da858432b9a57163445eb3d0"
+    },
+    {
+      "path": "drivers/ufs/core/ufshcd-crypto.h",
+      "blob": "b438730af5d651fa3b510b88d8be5167d65fef09"
+    },
+    {
+      "path": "drivers/ufs/core/ufshcd.c",
+      "blob": "4ecab2e4e586dd152db411d06a7e287c94f305a8"
+    },
+    {
+      "path": "drivers/ufs/host/ufs-qcom.c",
+      "blob": "f2c443d79d09eeb5ae4e1a19b2d4cc30e294aabf"
+    },
+    {
+      "path": "drivers/ufs/host/ufs-qcom.h",
+      "blob": "bc6db5915d70ee15882983064b575641d9a71c85"
+    }
+  ]
+}
