@@ -1,0 +1,98 @@
+diff --git a/drivers/soc/qcom/ice.c b/drivers/soc/qcom/ice.c
+--- a/drivers/soc/qcom/ice.c
++++ b/drivers/soc/qcom/ice.c
+@@ -184,7 +184,8 @@
+  * and not relying on hardware-level self-tests.
+  *
+  * However, we still care about if HWKM BIST failed (when supported) as
+- * important functionality would fail later, so disable hwkm on failure.
++ * important functionality would fail later. Report the error without
++ * silently changing the configured key type.
+  */
+ static int qcom_ice_wait_bist_status(struct qcom_ice *ice)
+ {
+@@ -195,8 +196,10 @@
+ 	err = readl_poll_timeout(ice->base + QCOM_ICE_REG_BIST_STATUS,
+ 				 regval, !(regval & QCOM_ICE_BIST_STATUS_MASK),
+ 				 50, 5000);
+-	if (err)
+-		dev_err(ice->dev, "Timed out waiting for ICE self-test to complete\n");
++	if (err) {
++		dev_err(ice->dev, "Timed out waiting for ICE self-test to complete\n");
++		return err;
++	}
+ 
+ 	if (ice->use_hwkm) {
+ 		bist_done_val = (ice->hwkm_version == 1) ?
+@@ -205,8 +208,8 @@
+ 		if (qcom_ice_readl(ice,
+ 				   HWKM_OFFSET(QCOM_ICE_REG_HWKM_TZ_KM_STATUS)) !=
+ 				   bist_done_val) {
+-			dev_warn(ice->dev, "HWKM BIST error\n");
+-			ice->use_hwkm = false;
++			dev_err(ice->dev, "HWKM BIST error\n");
++			return -EIO;
+ 		}
+ 	}
+ 
+@@ -270,14 +273,14 @@
+ 	/* Clear HWKM response FIFO before doing anything */
+ 	qcom_ice_writel(ice, 0x8,
+ 			HWKM_OFFSET(QCOM_ICE_REG_HWKM_BANK0_BANKN_IRQ_STATUS));
+-
+-	ice->hwkm_init_complete = true;
+ }
+ 
+ int qcom_ice_enable(struct qcom_ice *ice)
+ {
+ 	int err;
+ 
++	ice->hwkm_init_complete = false;
++
+ 	qcom_ice_low_power_mode_enable(ice);
+ 	qcom_ice_optimization_enable(ice);
+ 
+@@ -288,8 +291,9 @@
+ 		return err;
+ 
+ 	qcom_ice_hwkm_init(ice);
+-
+-	return err;
++	ice->hwkm_init_complete = ice->use_hwkm;
++
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(qcom_ice_enable);
+ 
+@@ -298,6 +302,8 @@
+ 	struct device *dev = ice->dev;
+ 	int err;
+ 
++	ice->hwkm_init_complete = false;
++
+ 	if (ice->handle_clks) {
+ 		err = clk_prepare_enable(ice->core_clk);
+ 		if (err) {
+@@ -311,12 +317,21 @@
+ 	qcom_ice_optimization_enable(ice);
+ 	qcom_ice_enable_standard_mode(ice);
+ 	qcom_ice_hwkm_init(ice);
+-	return qcom_ice_wait_bist_status(ice);
++	err = qcom_ice_wait_bist_status(ice);
++	if (err) {
++		/* Undo the clock reference acquired by this resume attempt. */
++		if (ice->handle_clks)
++			clk_disable_unprepare(ice->core_clk);
++		return err;
++	}
++	ice->hwkm_init_complete = ice->use_hwkm;
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(qcom_ice_resume);
+ 
+ int qcom_ice_suspend(struct qcom_ice *ice)
+ {
++	ice->hwkm_init_complete = false;
+ 	if (ice->handle_clks)
+ 		clk_disable_unprepare(ice->core_clk);
+ 
