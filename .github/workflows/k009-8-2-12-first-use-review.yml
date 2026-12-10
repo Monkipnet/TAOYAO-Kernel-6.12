@@ -1,0 +1,64 @@
+name: K009.8.2.12 HWKM first-use review
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-12-first-use-review.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: bf1f602a95a2f5edb40e31b1395ea7faa2aa317b
+          persist-credentials: false
+      - name: Verify exact source and apply first-use patch series
+        run: |
+          set -euo pipefail
+          mkdir -p review/drivers/soc/qcom reports
+          cd review
+          git init -q
+          for file in hwkm.c hwkm_v1.h ice.c; do
+            curl --fail --silent --show-error --retry 3 --max-time 90 "https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/soc/qcom/$file" -o "drivers/soc/qcom/$file"
+          done
+          test "$(git hash-object drivers/soc/qcom/hwkm.c)" = d89868e8508d308b543e17e8138fc6da3df27ab3
+          test "$(git hash-object drivers/soc/qcom/hwkm_v1.h)" = 444779561d2a80a84a028b0110758d84d8193cc0
+          test "$(git hash-object drivers/soc/qcom/ice.c)" = bafe639383e20f928c46cafbec2ee1f0c2bc33ea
+          git add .
+          patches=(
+            K009.8.2.4/0005-hwkm-v1-readiness-and-secret-errors.patch
+            K009.8.2.6/0006-hwkm-v1-programming-cleanup.patch
+            K009.8.2.10/0010-ice-bist-readiness-clock-rollback.patch
+            K009.8.2.12/0012-hwkm-first-use-tpkey-readiness.patch
+          )
+          hashes=(341c06fda00e44ffafa071f9b5d9495162c0e313 89cafbfa6fa3f1aff0f9f4099fb1b0133a339071 1552ffbf7fc432a67bae5ba299a2fc8abedac95c 0bd0a75e200886bed4a5f2c8b11fc0ad58b5a8df)
+          for i in "${!patches[@]}"; do
+            p="../patches/${patches[$i]}"
+            test "$(git hash-object "$p")" = "${hashes[$i]}"
+            git apply --index --check "$p"
+            git apply --index "$p"
+          done
+          git diff --cached --check
+          git ls-files -s > ../reports/patched-blobs.txt
+          touch ../reports/patch-apply.pass
+      - name: Run exact first-use and regression tests
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_12_hwkm_first_use_test.py review/drivers/soc/qcom/hwkm.c | tee reports/first-use-tests.log
+          grep -Fx '28 HWKM first-use host checks PASS; no hardware or kernel compilation' reports/first-use-tests.log
+          python3 tools/k009_8_2_6_hwkm_program_test.py review/drivers/soc/qcom/hwkm.c | tee reports/program-tests.log
+          grep -Fx '13 programming host checks PASS; no hardware or kernel compilation' reports/program-tests.log
+          python3 tools/k009_8_2_10_ice_bist_test.py review/drivers/soc/qcom/ice.c | tee reports/bist-tests.log
+          grep -Fx '12 ICE BIST host checks PASS; no hardware or kernel compilation' reports/bist-tests.log
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.12-first-use-review-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
