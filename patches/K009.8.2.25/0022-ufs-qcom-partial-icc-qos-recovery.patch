@@ -396,73 +396,23 @@ diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
  
  static void ufs_qcom_qos(struct ufs_hba *hba, int tag)
  {
-@@ -3085,32 +3107,32 @@
- 	return 0;
- }
+@@ -3103,7 +3125,7 @@
+ 	if (qcg->perf_core && !host->cpufreq_dis)
+ 		atomic_inc(&host->num_reqs_threshold);
  
--static void ufs_qcom_qos(struct ufs_hba *hba, int tag)
--{
--	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
--	struct qos_cpu_group *qcg;
--	int cpu;
--
--	if (!host->ufs_qos)
--		return;
--	cpu = tag_to_cpu(hba, tag);
--	if (cpu < 0)
--		return;
--	qcg = cpu_to_group(host->ufs_qos, cpu);
--	if (!qcg)
--		return;
--
--	if (qcg->perf_core && !host->cpufreq_dis)
--		atomic_inc(&host->num_reqs_threshold);
--
 -	if (qcg->voted) {
--		dev_dbg(qcg->host->hba->dev, "%s: qcg: %p | Mask: 0x%lx - Already voted - return\n",
--			__func__, qcg, qcg->mask.bits[0]);
--		return;
--	}
--	queue_work(host->ufs_qos->workq, &qcg->vwork);
--	dev_dbg(hba->dev, "Queued QoS work- cpu: %d\n", cpu);
--}
-+static void ufs_qcom_qos(struct ufs_hba *hba, int tag)
-+{
-+	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
-+	struct qos_cpu_group *qcg;
-+	int cpu;
-+
-+	if (!host->ufs_qos)
-+		return;
-+	cpu = tag_to_cpu(hba, tag);
-+	if (cpu < 0)
-+		return;
-+	qcg = cpu_to_group(host->ufs_qos, cpu);
-+	if (!qcg)
-+		return;
-+
-+	if (qcg->perf_core && !host->cpufreq_dis)
-+		atomic_inc(&host->num_reqs_threshold);
-+
 +	if (qcg->voted && !READ_ONCE(qcg->vote_dirty)) {
-+		dev_dbg(qcg->host->hba->dev, "%s: qcg: %p | Mask: 0x%lx - Already voted - return\n",
-+			__func__, qcg, qcg->mask.bits[0]);
-+		return;
-+	}
-+	queue_work(host->ufs_qos->workq, &qcg->vwork);
-+	dev_dbg(hba->dev, "Queued QoS work- cpu: %d\n", cpu);
-+}
- 
- static void ufs_qcom_vote_work(struct work_struct *work)
- {
+ 		dev_dbg(qcg->host->hba->dev, "%s: qcg: %p | Mask: 0x%lx - Already voted - return\n",
+ 			__func__, qcg, qcg->mask.bits[0]);
+ 		return;
 @@ -4062,9 +4084,10 @@
  	struct ufs_qcom_thermal *ut;
  	struct ufs_clk_info *clki;
  
--host = devm_kzalloc(dev, sizeof(*host), GFP_KERNEL);
+-	host = devm_kzalloc(dev, sizeof(*host), GFP_KERNEL);
 -	if (!host)
 -		return -ENOMEM;
-+host = devm_kzalloc(dev, sizeof(*host), GFP_KERNEL);
++	host = devm_kzalloc(dev, sizeof(*host), GFP_KERNEL);
 +	if (!host)
 +		return -ENOMEM;
 +	mutex_init(&host->icc_vote_lock);
