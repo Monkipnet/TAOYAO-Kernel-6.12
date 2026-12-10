@@ -1,0 +1,254 @@
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -479,21 +479,23 @@
+ 		trace_ufs_set_storage_boost(STORAGE_BOOST_DISABLE);
+ #endif
+ 
+-	if (!host->cpufreq_qos_ready || !host->cur_freq_vote)
+-		return;
+-	atomic_set(&host->num_reqs_threshold, 0);
+-
+-	for (i = 0; i < host->num_cpus; i++) {
+-		err = ufs_qcom_mod_min_cpufreq(host->cpu_info[i].first_cpu,
+-				       host->cpu_info[i].min_cpu_scale_freq);
+-		if (err < 0) {
+-			dev_err(hba->dev, "fail set cpufreq-fmin_def %d\n", err);
+-			failed = true;
+-		}
+-		dev_dbg(hba->dev, "%s: err=%d,cpu=%u\n", __func__, err,
+-			host->cpu_info[i].first_cpu);
+-	}
+-	/* Keep cleanup pending until all requests succeed. */
++	if (!host->cpufreq_qos_ready || (!host->cur_freq_vote && !host->freq_vote_dirty))
++		return;
++	atomic_set(&host->num_reqs_threshold, 0);
++
++	for (i = 0; i < host->num_cpus; i++) {
++		err = ufs_qcom_mod_min_cpufreq(host->cpu_info[i].first_cpu,
++				       host->cpu_info[i].min_cpu_scale_freq);
++		if (err < 0) {
++			dev_err(hba->dev, "fail set cpufreq-fmin_def %d\n", err);
++			failed = true;
++		}
++		dev_dbg(hba->dev, "%s: err=%d,cpu=%u\n", __func__, err,
++			host->cpu_info[i].first_cpu);
++	}
++	/* Keep cleanup pending until all requests succeed. */
++	host->freq_vote_target = false;
++	host->freq_vote_dirty = failed;
+ 	host->cur_freq_vote = failed;
+ }
+ 
+@@ -1611,13 +1613,14 @@
+ 
+ static int ufs_qcom_mod_min_cpufreq(unsigned int cpu, s32 new_val)
+ {
+-	int ret = 0;
+-	struct freq_qos_request *qos_req;
+-
+-	cpus_read_lock();
+-	if (cpu_online(cpu)) {
+-		qos_req = &per_cpu(qos_min_req, cpu);
+-		ret = freq_qos_update_request(qos_req, new_val);
++	int ret = -EAGAIN;
++	struct freq_qos_request *qos_req;
++
++	cpus_read_lock();
++	if (cpu_online(cpu)) {
++		qos_req = &per_cpu(qos_min_req, cpu);
++		if (freq_qos_request_active(qos_req))
++			ret = freq_qos_update_request(qos_req, new_val);
+ 	}
+ 	cpus_read_unlock();
+ 	return ret;
+@@ -1909,31 +1912,36 @@
+ 		goto out;
+ 	}
+ 
+-	if (cur_thres > host->max_boost_thres && !host->cur_freq_vote) {
+-		scale_up = 1;
+-		ufs_qcom_set_sched_boost(host->hba, true);
+-	} else if (cur_thres < host->min_boost_thres && host->cur_freq_vote) {
+-		scale_up = 0;
+-		ufs_qcom_set_sched_boost(host->hba, false);
+-	} else
+-		goto out;
+-
+-	for (i = 0; i < host->num_cpus; i++) {
+-		if (scale_up)
+-			freq_val = host->cpu_info[i].max_cpu_scale_freq;
+-		else
+-			freq_val = host->cpu_info[i].min_cpu_scale_freq;
+-
+-		err = ufs_qcom_mod_min_cpufreq(host->cpu_info[i].first_cpu, freq_val);
+-		if (err < 0) {
+-			dev_err(host->hba->dev, "fail set cpufreq-fmin,freq_val=%u,cpu=%u,err=%d\n",
+-				freq_val, host->cpu_info[i].first_cpu, err);
+-			failed = true;
+-		}
+-		dev_dbg(host->hba->dev, "cur_freq_vote=%d,freq_val=%u,cth=%lu,cpu=%u\n",
+-			host->cur_freq_vote, freq_val, cur_thres, host->cpu_info[i].first_cpu);
+-	}
+-	/* A partial boost or unboost still needs eventual cleanup. */
++	if (cur_thres > host->max_boost_thres &&
++	    (!host->cur_freq_vote || host->freq_vote_dirty)) {
++		scale_up = 1;
++		ufs_qcom_set_sched_boost(host->hba, true);
++	} else if (cur_thres < host->min_boost_thres && host->cur_freq_vote) {
++		scale_up = 0;
++		ufs_qcom_set_sched_boost(host->hba, false);
++	} else if (host->freq_vote_dirty) {
++		scale_up = host->freq_vote_target;
++	} else
++		goto out;
++
++	for (i = 0; i < host->num_cpus; i++) {
++		if (scale_up)
++			freq_val = host->cpu_info[i].max_cpu_scale_freq;
++		else
++			freq_val = host->cpu_info[i].min_cpu_scale_freq;
++
++		err = ufs_qcom_mod_min_cpufreq(host->cpu_info[i].first_cpu, freq_val);
++		if (err < 0) {
++			dev_err(host->hba->dev, "fail set cpufreq-fmin,freq_val=%u,cpu=%u,err=%d\n",
++				freq_val, host->cpu_info[i].first_cpu, err);
++			failed = true;
++		}
++		dev_dbg(host->hba->dev, "cur_freq_vote=%d,freq_val=%u,cth=%lu,cpu=%u\n",
++			host->cur_freq_vote, freq_val, cur_thres, host->cpu_info[i].first_cpu);
++	}
++	/* A partial boost or unboost still needs eventual cleanup. */
++	host->freq_vote_target = scale_up;
++	host->freq_vote_dirty = failed;
+ 	host->cur_freq_vote = scale_up || failed;
+ out:
+ 	if (host->dbg_en)
+@@ -2758,8 +2766,6 @@
+ 	qcg = ufs_qos_req->qcg;
+ 	for (i = 0; i < ufs_qos_req->num_groups; i++, qcg++) {
+ 		flush_work(&qcg->vwork);
+-		if (!qcg->voted && !READ_ONCE(qcg->vote_dirty))
+-			continue;
+
+ 		err = ufs_qcom_update_qos_constraints(qcg, QOS_MAX);
+ 		if (err) {
+ 			if (!first_err)
+@@ -3072,39 +3078,43 @@
+ 					   enum constraint type)
+ {
+ 	unsigned int vote;
+-	int cpu, err;
+-	struct dev_pm_qos_request *qos_req = qcg->qos_req;
+-
+-	if (type == QOS_MAX)
+-		vote = S32_MAX;
+-	else
+-		vote = qcg->votes[type];
+-
+-	dev_dbg(qcg->host->hba->dev, "%s: qcg: %p | const: %d\n",
+-		__func__, qcg, type);
+-	if (!READ_ONCE(qcg->vote_dirty) && qcg->curr_vote == vote)
+-		return 0;
+-	/* Keep a partially updated group eligible for vote and unvote. */
+-	WRITE_ONCE(qcg->vote_dirty, true);
+-	for_each_cpu(cpu, &qcg->mask) {
+-		err = dev_pm_qos_update_request(qos_req, vote);
+-		dev_dbg(qcg->host->hba->dev, "%s: vote: %d | cpu: %d | qos_req: %p\n",
+-			__func__, vote, cpu, qos_req);
+-		if (err < 0)
+-			return err;
+-		++qos_req;
+-	}
+-	if (type == QOS_MAX)
+-		qcg->voted = false;
+-	else
+-		qcg->voted = true;
+-	qcg->curr_vote = vote;
+-	WRITE_ONCE(qcg->vote_dirty, false);
+-
+-	if (qcg->host->dbg_en)
+-		trace_ufs_qcom_update_qos_constraints(vote, qcg - qcg->host->ufs_qos->qcg);
+-
+-	return 0;
++	int cpu, err = 0;
++	struct dev_pm_qos_request *qos_req = qcg->qos_req;
++
++	if (type == QOS_MAX)
++		vote = S32_MAX;
++	else
++		vote = qcg->votes[type];
++
++	dev_dbg(qcg->host->hba->dev, "%s: qcg: %p | const: %d\n",
++		__func__, qcg, type);
++	mutex_lock(&qcg->vote_lock);
++	if (!READ_ONCE(qcg->vote_dirty) && qcg->curr_vote == vote)
++		goto out;
++	/* Keep a partially updated group eligible for vote and unvote. */
++	WRITE_ONCE(qcg->vote_dirty, true);
++	for_each_cpu(cpu, &qcg->mask) {
++		err = dev_pm_qos_update_request(qos_req, vote);
++		dev_dbg(qcg->host->hba->dev, "%s: vote: %d | cpu: %d | qos_req: %p\n",
++			__func__, vote, cpu, qos_req);
++		if (err < 0)
++			goto out;
++		++qos_req;
++	}
++	if (type == QOS_MAX)
++		WRITE_ONCE(qcg->voted, false);
++	else
++		WRITE_ONCE(qcg->voted, true);
++	qcg->curr_vote = vote;
++	WRITE_ONCE(qcg->vote_dirty, false);
++
++	if (qcg->host->dbg_en)
++		trace_ufs_qcom_update_qos_constraints(vote, qcg - qcg->host->ufs_qos->qcg);
++
++	err = 0;
++out:
++	mutex_unlock(&qcg->vote_lock);
++	return err;
+ }
+ 
+ static void ufs_qcom_qos(struct ufs_hba *hba, int tag)
+@@ -3125,7 +3135,7 @@
+ 	if (qcg->perf_core && !host->cpufreq_dis)
+ 		atomic_inc(&host->num_reqs_threshold);
+ 
+-	if (qcg->voted && !READ_ONCE(qcg->vote_dirty)) {
++	if (READ_ONCE(qcg->voted) && !READ_ONCE(qcg->vote_dirty)) {
+ 		dev_dbg(qcg->host->hba->dev, "%s: qcg: %p | Mask: 0x%lx - Already voted - return\n",
+ 			__func__, qcg, qcg->mask.bits[0]);
+ 		return;
+@@ -3177,6 +3187,8 @@
+ 			}
+ 			goto free_mem;
+ 		}
+
++		mutex_init(&qcg->vote_lock);
++		qcg->curr_vote = S32_MAX;
+ 		INIT_WORK(&qcg->vwork, ufs_qcom_vote_work);
+ 	}
+ 
+diff --git a/drivers/ufs/host/ufs-qcom.h b/drivers/ufs/host/ufs-qcom.h
+--- a/drivers/ufs/host/ufs-qcom.h
++++ b/drivers/ufs/host/ufs-qcom.h
+@@ -325,6 +325,7 @@
+ 	unsigned int curr_vote;
+ 	bool perf_core;
+ 	bool vote_dirty;
+
++	struct mutex vote_lock;
+ };
+ 
+ struct ufs_qcom_qos_req {
+@@ -617,6 +618,8 @@
+ 	struct mutex icc_vote_lock;
+ 	u32 icc_mem_vote;
+ 	u32 icc_peak_vote;
+
++	bool freq_vote_dirty;
++	bool freq_vote_target;
+ };
+ 
+ static inline u32
