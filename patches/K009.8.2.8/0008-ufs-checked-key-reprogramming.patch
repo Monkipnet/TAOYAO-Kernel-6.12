@@ -1,0 +1,146 @@
+diff --git a/block/blk-crypto-profile.c b/block/blk-crypto-profile.c
+--- a/block/blk-crypto-profile.c
++++ b/block/blk-crypto-profile.c
+@@ -440,6 +440,35 @@
+ }
+ EXPORT_SYMBOL_GPL(blk_crypto_reprogram_all_keys);
+ 
++/*
++ * Checked variant for drivers that can abort controller recovery.
++ * The caller must quiesce I/O and keep it blocked on error.
++ * Preserve every key reference, including slots still referenced by requests.
++ */
++int blk_crypto_reprogram_all_keys_checked(struct blk_crypto_profile *profile)
++{
++	unsigned int slot;
++	int first_err = 0;
++
++	if (!profile->num_slots)
++		return 0;
++
++	down_write(&profile->lock);
++	for (slot = 0; slot < profile->num_slots; slot++) {
++		const struct blk_crypto_key *key = profile->slots[slot].key;
++		int err;
++
++		if (!key)
++			continue;
++		err = profile->ll_ops.keyslot_program(profile, key, slot);
++		if (err && !first_err)
++			first_err = err < 0 ? err : -EIO;
++	}
++	up_write(&profile->lock);
++	return first_err;
++}
++EXPORT_SYMBOL_GPL(blk_crypto_reprogram_all_keys_checked);
++
+ void blk_crypto_profile_destroy(struct blk_crypto_profile *profile)
+ {
+ 	if (!profile)
+diff --git a/include/linux/blk-crypto-profile.h b/include/linux/blk-crypto-profile.h
+--- a/include/linux/blk-crypto-profile.h
++++ b/include/linux/blk-crypto-profile.h
+@@ -160,6 +160,7 @@
+ unsigned int blk_crypto_keyslot_index(struct blk_crypto_keyslot *slot);
+ 
+ void blk_crypto_reprogram_all_keys(struct blk_crypto_profile *profile);
++int blk_crypto_reprogram_all_keys_checked(struct blk_crypto_profile *profile);
+ 
+ void blk_crypto_profile_destroy(struct blk_crypto_profile *profile);
+ 
+diff --git a/drivers/ufs/core/ufshcd-crypto.c b/drivers/ufs/core/ufshcd-crypto.c
+--- a/drivers/ufs/core/ufshcd-crypto.c
++++ b/drivers/ufs/core/ufshcd-crypto.c
+@@ -114,10 +114,10 @@
+ }
+ 
+ /*
+- * Reprogram the keyslots if needed, and return true if CRYPTO_GENERAL_ENABLE
+- * should be used in the host controller initialization sequence.
+- */
+-bool ufshcd_crypto_enable(struct ufs_hba *hba)
++ * Reprogram the keyslots if needed. Return 1 to set CRYPTO_GENERAL_ENABLE,
++ * 0 to omit it, or a negative errno to abort controller recovery.
++ */
++int ufshcd_crypto_enable(struct ufs_hba *hba)
+ {
+ 	int err = -EOPNOTSUPP;
+ 
+@@ -127,7 +127,9 @@
+ 	/* Reset might clear all keys, so reprogram all the keys. */
+ 	trace_android_rvh_ufs_reprogram_all_keys(hba, &err);
+ 	if (err == -EOPNOTSUPP)
+-		blk_crypto_reprogram_all_keys(&hba->crypto_profile);
++		err = blk_crypto_reprogram_all_keys_checked(&hba->crypto_profile);
++	if (err)
++		return err < 0 ? err : -EIO;
+ 
+ 	if (hba->quirks & UFSHCD_QUIRK_BROKEN_CRYPTO_ENABLE)
+ 		return false;
+diff --git a/drivers/ufs/core/ufshcd-crypto.h b/drivers/ufs/core/ufshcd-crypto.h
+--- a/drivers/ufs/core/ufshcd-crypto.h
++++ b/drivers/ufs/core/ufshcd-crypto.h
+@@ -63,7 +63,7 @@
+ 			 ufshcd_sg_entry_size(hba) * scsi_sg_count(lrbp->cmd));
+ }
+ 
+-bool ufshcd_crypto_enable(struct ufs_hba *hba);
++int ufshcd_crypto_enable(struct ufs_hba *hba);
+ 
+ int ufshcd_hba_init_crypto_capabilities(struct ufs_hba *hba);
+ 
+@@ -89,7 +89,7 @@
+ static inline void ufshcd_crypto_clear_prdt(struct ufs_hba *hba,
+ 					    struct ufshcd_lrb *lrbp) { }
+ 
+-static inline bool ufshcd_crypto_enable(struct ufs_hba *hba)
++static inline int ufshcd_crypto_enable(struct ufs_hba *hba)
+ {
+ 	return false;
+ }
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -1006,14 +1006,18 @@
+  * ufshcd_hba_start - Start controller initialization sequence
+  * @hba: per adapter instance
+  */
+-static inline void ufshcd_hba_start(struct ufs_hba *hba)
+-{
+-	u32 val = CONTROLLER_ENABLE;
+-
+-	if (ufshcd_crypto_enable(hba))
++static inline int ufshcd_hba_start(struct ufs_hba *hba)
++{
++	u32 val = CONTROLLER_ENABLE;
++	int ret = ufshcd_crypto_enable(hba);
++
++	if (ret < 0)
++		return ret;
++	if (ret)
+ 		val |= CRYPTO_GENERAL_ENABLE;
+ 
+ 	ufshcd_writel(hba, val, REG_CONTROLLER_ENABLE);
++	return 0;
+ }
+ 
+ /**
+@@ -5007,6 +5011,7 @@
+ {
+ 	int retry_outer = 3;
+ 	int retry_inner;
++	int ret;
+ 
+ start:
+ 	if (ufshcd_is_hba_active(hba))
+@@ -5019,7 +5024,9 @@
+ 	ufshcd_vops_hce_enable_notify(hba, PRE_CHANGE);
+ 
+ 	/* start controller initialization sequence */
+-	ufshcd_hba_start(hba);
++	ret = ufshcd_hba_start(hba);
++	if (ret)
++		return ret;
+ 
+ 	/*
+ 	 * To initialize a UFS host controller HCE bit must be set to 1.
