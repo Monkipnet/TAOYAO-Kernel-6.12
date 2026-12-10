@@ -1,0 +1,47 @@
+name: K009.8.2.4 HWKM review patch fault tests
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-4-hwkm-review.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3eed453fd1ff300d2e8a221414fa46e2727704d8
+          persist-credentials: false
+      - name: Fetch exact pinned source blob and check patch
+        run: |
+          set -euo pipefail
+          mkdir -p review/drivers/soc/qcom reports
+          cd review
+          git init -q
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/soc/qcom/hwkm.c -o drivers/soc/qcom/hwkm.c
+          test "$(git hash-object drivers/soc/qcom/hwkm.c)" = d89868e8508d308b543e17e8138fc6da3df27ab3
+          git add drivers/soc/qcom/hwkm.c
+          patch=../patches/K009.8.2.4/0005-hwkm-v1-readiness-and-secret-errors.patch
+          test "$(git hash-object "$patch")" = 341c06fda00e44ffafa071f9b5d9495162c0e313
+          git apply --index --check "$patch"
+          git apply --index "$patch"
+          git diff --cached --check
+          git hash-object drivers/soc/qcom/hwkm.c > ../reports/patched-blob.txt
+          touch ../reports/patch-apply.pass
+      - name: Compile and fault-inject exact patched function on host
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_4_hwkm_fault_test.py review/drivers/soc/qcom/hwkm.c | tee reports/host-tests.log
+          grep -Fx '19 host checks PASS; no hardware or kernel compilation' reports/host-tests.log
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.4-HWKM-review-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
