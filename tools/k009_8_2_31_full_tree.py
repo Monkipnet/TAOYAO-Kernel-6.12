@@ -21,13 +21,19 @@ for i,p in enumerate(m['patches'],1):
     run('apply','--index','--check',f)
     run('apply','--index',f)
     print('PASS patch',i,f.name,flush=True)
+    if i==12:
+        import shutil
+        for src in m['sources']:
+            p=workspace/'baseline12'/src['path']
+            p.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(root/src['path'],p)
 run('diff','--cached','--check')
 run('diff','--exit-code')
 expected=sorted(s['path'] for s in m['sources'])
 assert sorted(git('diff','--cached','--name-only').splitlines())==expected
 (out/'patched-source-tree.txt').write_text(git('write-tree')+'\n')
 (out/'patch-series.sha256').write_text(''.join(hashlib.sha256((workspace/p['path']).read_bytes()).hexdigest()+'  '+p['path']+'\n' for p in m['patches']))
-(out/'applied-patches.diff').write_text(git('diff','--cached','--binary')+'\n')
+(out/'applied-patches.diff').write_bytes(subprocess.check_output(['git','-C',str(root),'diff','--cached','--binary']))
 (out/'patch-stat-donor-baseline.txt').write_text(git('diff','--cached','--stat')+'\n')
 # Compare export names in changed files only; CRC and binary signatures require ARM64.
 exports=re.compile(r'\bEXPORT_SYMBOL(?:_[A-Z]+)*\s*\(\s*([A-Za-z_]\w*)\s*(?:,|\))')
