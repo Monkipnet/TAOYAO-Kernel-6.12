@@ -1,0 +1,67 @@
+name: K009.8.2.18 Qualcomm regulator review
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-18-regulator.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ef83e6975e155bd344e407d805841c53c09c73f7
+          persist-credentials: false
+      - name: Verify exact host source and sequential patches
+        run: |
+          set -euo pipefail
+          mkdir -p review/drivers/ufs/host reports
+          cd review
+          git init -q
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/host/ufs-qcom.c -o drivers/ufs/host/ufs-qcom.c
+          test "$(git hash-object drivers/ufs/host/ufs-qcom.c)" = f2c443d79d09eeb5ae4e1a19b2d4cc30e294aabf
+          git add .
+          git -c user.name=CI -c user.email=ci@example.invalid commit -qm baseline
+          p=../patches/K009.8.2.9/0009-ufs-ice-hce-error-propagation.patch
+          test "$(git hash-object "$p")" = 7b92c6390d35211bc74edcc1c0c135e59bfd351e
+          git apply --include=drivers/ufs/host/ufs-qcom.c --index --check "$p"
+          git apply --include=drivers/ufs/host/ufs-qcom.c --index "$p"
+          test "$(git hash-object drivers/ufs/host/ufs-qcom.c)" = 985937d812c91af39315bb830b67dd2f45555741
+          p=../patches/K009.8.2.15/0013-ufs-required-hwkm-probe-errors.patch
+          test "$(git hash-object "$p")" = 33a1b1d572d50e64eceea2710776534f8026e315
+          git apply --index --check "$p"
+          git apply --index "$p"
+          test "$(git hash-object drivers/ufs/host/ufs-qcom.c)" = f7ac8bc2f3eb9d465882b9c85a3d9ece7f75aaf2
+          p=../patches/K009.8.2.17/0014-ufs-qcom-pre-clock-errors.patch
+          test "$(git hash-object "$p")" = 07b2a4aef8d65545fbfc75d0812a194efb79a50b
+          git apply --index --check "$p"
+          git apply --index "$p"
+          test "$(git hash-object drivers/ufs/host/ufs-qcom.c)" = 4372d8619ecd33981ef4747a3ae24943004bba71
+          p=../patches/K009.8.2.18/0015-ufs-qcom-regulator-state-resume-errors.patch
+          test "$(git hash-object "$p")" = 55e9cf70a7b8893ae5f52c8926201e1c1d7aeb32
+          git apply --index --check "$p"
+          git apply --index "$p"
+          git diff --cached --check
+          git hash-object drivers/ufs/host/ufs-qcom.c > ../reports/patched-blob.txt
+          touch ../reports/patch-apply.pass
+      - name: Exercise exact probe functions with host mocks
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_15_crypto_probe_test.py review/drivers/ufs/host/ufs-qcom.c | tee reports/probe-tests.log
+          grep -Fx '13 crypto probe host checks PASS; no hardware or kernel compilation' reports/probe-tests.log
+          python3 tools/k009_8_2_17_qcom_clock_test.py review/drivers/ufs/host/ufs-qcom.c | tee reports/clock-tests.log
+          grep -Fx '7 Qualcomm clock helper host checks PASS; callback wiring source-checked; no hardware or kernel compilation' reports/clock-tests.log
+          python3 tools/k009_8_2_18_regulator_test.py review/drivers/ufs/host/ufs-qcom.c | tee reports/regulator-tests.log
+          grep -Fx '12 regulator and resume host checks PASS; no hardware or kernel compilation' reports/regulator-tests.log
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.18-regulator-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
