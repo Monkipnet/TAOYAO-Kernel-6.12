@@ -1,0 +1,140 @@
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -623,20 +623,18 @@
+ 
+ #ifdef CONFIG_SCSI_UFS_CRYPTO
+ 
+-static inline void ufs_qcom_ice_enable(struct ufs_qcom_host *host)
++static inline int ufs_qcom_ice_enable(struct ufs_qcom_host *host)
+ {
+ 	int err = 0;
+ 
+ 	if (host->hba->caps & UFSHCD_CAP_CRYPTO)
+ 		err = qcom_ice_enable(host->ice);
+ 
+-	if (err) {
+-		dev_warn(
+-			host->hba->dev,
+-			"ICE could not be enabled err=%d. Disabling inline encryption support.\n",
+-			err);
+-		host->hba->caps &= ~UFSHCD_CAP_CRYPTO;
+-	}
++	if (err)
++		dev_err(host->hba->dev, "ICE enable failed: %d\n", err);
++
++	/* Retain the capability so recovery cannot bypass key replay. */
++	return err;
+ }
+ 
+ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
+@@ -667,13 +665,8 @@
+ 	if (host->hba->caps & UFSHCD_CAP_CRYPTO)
+ 		err = qcom_ice_resume(host->ice);
+ 
+-	if (err) {
+-		dev_warn(
+-			host->hba->dev,
+-			"ICE could not be resumed err=%d. Disabling inline encryption support.\n",
+-			err);
+-		host->hba->caps &= ~UFSHCD_CAP_CRYPTO;
+-	}
++	if (err)
++		dev_err(host->hba->dev, "ICE resume failed: %d\n", err);
+ 
+ 	return err;
+ }
+@@ -713,8 +706,9 @@
+ 
+ #define ufs_qcom_ice_program_key NULL
+ 
+-static inline void ufs_qcom_ice_enable(struct ufs_qcom_host *host)
+-{
++static inline int ufs_qcom_ice_enable(struct ufs_qcom_host *host)
++{
++	return 0;
+ }
+ 
+ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
+@@ -1234,15 +1228,17 @@
+ 		 * is initialized.
+ 		 */
+ 		err = ufs_qcom_enable_lane_clks(host);
+-		if (err)
+-			dev_err(hba->dev, "%s: enable lane clks failed,	ret=%d\n",
+-				__func__, err);
++		if (err) {
++			dev_err(hba->dev, "%s: enable lane clks failed,	ret=%d\n",
++				__func__, err);
++			return err;
++		}
+ 		/*
+ 		 * ICE enable needs to be called before ufshcd_crypto_enable
+ 		 * during resume as it is needed before reprogramming all
+ 		 * keys. So moving it to PRE_CHANGE.
+ 		 */
+-		ufs_qcom_ice_enable(host);
++		err = ufs_qcom_ice_enable(host);
+ 		break;
+ 	case POST_CHANGE:
+ 		err = ufs_qcom_config_shared_ice(host);
+@@ -2109,7 +2105,9 @@
+ 	if (host->parent_vreg)
+ 		ufs_qcom_enable_vreg(hba->dev, host->parent_vreg);
+ 
+-	ufs_qcom_ice_resume(host);
++	err = ufs_qcom_ice_resume(host);
++	if (err)
++		return err;
+ 	err = ufs_qcom_enable_lane_clks(host);
+ 	if (err)
+ 		return err;
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -5021,7 +5021,9 @@
+ 	/* UniPro link is disabled at this point */
+ 	ufshcd_set_link_off(hba);
+ 
+-	ufshcd_vops_hce_enable_notify(hba, PRE_CHANGE);
++	ret = ufshcd_vops_hce_enable_notify(hba, PRE_CHANGE);
++	if (ret)
++		return ret;
+ 
+ 	/* start controller initialization sequence */
+ 	ret = ufshcd_hba_start(hba);
+@@ -5060,9 +5062,11 @@
+ 	/* enable UIC related interrupts */
+ 	ufshcd_enable_intr(hba, UFSHCD_UIC_MASK);
+ 
+-	ufshcd_vops_hce_enable_notify(hba, POST_CHANGE);
+-
+-	return 0;
++	ret = ufshcd_vops_hce_enable_notify(hba, POST_CHANGE);
++	if (ret)
++		ufshcd_hba_stop(hba);
++
++	return ret;
+ }
+ 
+ int ufshcd_hba_enable(struct ufs_hba *hba)
+@@ -5071,7 +5075,9 @@
+ 
+ 	if (hba->quirks & UFSHCI_QUIRK_BROKEN_HCE) {
+ 		ufshcd_set_link_off(hba);
+-		ufshcd_vops_hce_enable_notify(hba, PRE_CHANGE);
++		ret = ufshcd_vops_hce_enable_notify(hba, PRE_CHANGE);
++		if (ret)
++			return ret;
+ 
+ 		/* enable UIC related interrupts */
+ 		ufshcd_enable_intr(hba, UFSHCD_UIC_MASK);
+@@ -5087,7 +5093,7 @@
+ 			return ret;
+ 		}
+ 
+-		ufshcd_vops_hce_enable_notify(hba, POST_CHANGE);
++		ret = ufshcd_vops_hce_enable_notify(hba, POST_CHANGE);
+ 	} else {
+ 		ret = ufshcd_hba_execute_hce(hba);
+ 	}
