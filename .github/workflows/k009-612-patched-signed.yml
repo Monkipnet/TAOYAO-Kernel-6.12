@@ -1,0 +1,527 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Toolchain setup adapted from Meddax/taoyao-kernel-6.12 at 3a368eee1e16fc9193cb7c29ddf35577b4849959.
+name: K009.1.4 TAOYAO patched signed module candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-612-patched-signed.yml'
+permissions:
+  contents: read
+concurrency:
+  group: k009-612-clean-baseline
+  cancel-in-progress: false
+env:
+  DONOR_SHA: "3a368eee1e16fc9193cb7c29ddf35577b4849959"
+  DEFCONFIG: taoyao_defconfig
+  BINDGEN_VERSION: "0.69.5"
+  PAHOLE_TAG: v1.30
+  RUST_FALLBACK: "1.82.0"
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 731b0f070f2148b053c29f8f723a9b1ea6717ddc
+          persist-credentials: false
+      - name: Install host dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bc bison build-essential ccache cmake cpio curl device-tree-compiler flex git kmod libdw-dev libelf-dev libssl-dev lz4 python3 rsync unzip util-linux zip zlib1g-dev zstd clang
+          sudo apt-get clean
+          df -h > reports/disk-before.txt
+      - name: Fetch exact public donor source without importing its workflows
+        run: |
+          set -euo pipefail
+          git init -q kernel
+          git -C kernel remote add origin https://github.com/Meddax/taoyao-kernel-6.12.git
+          git -C kernel fetch --depth=1 --no-tags origin "$DONOR_SHA"
+          git -C kernel checkout --detach FETCH_HEAD
+          test "$(git -C kernel rev-parse HEAD)" = "$DONOR_SHA"
+          test "$(git -C kernel hash-object build.config.constants)" = ee563d819174151436cb28fa8bcfa760cc49cdaf
+          test "$(git -C kernel hash-object arch/arm64/configs/taoyao_defconfig)" = 5f609062e1ad4a269f92fc59828900265d590902
+          test "$(git -C kernel hash-object arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dts)" = 6b30023f3747042ee18289c813b52e0eecdafefa
+          test "$(git -C kernel hash-object arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtso)" = 195ab88d41191e52ff12799b64d44fc9cec760b5
+          test ! -e kernel/KernelSU
+          test ! -e kernel/drivers/kernelsu
+          test ! -L kernel/drivers/kernelsu
+          if grep -Ei 'kernelsu|sukisu|CONFIG_KSU' kernel/drivers/Makefile kernel/drivers/Kconfig; then exit 1; fi
+          git -C kernel rev-parse HEAD > reports/source-commit.txt
+          git -C kernel rev-parse 'HEAD^{tree}' > reports/source-tree.txt
+          git -C kernel status --porcelain > reports/source-status-before.txt
+          test ! -s reports/source-status-before.txt
+          cp kernel/build.config.constants reports/
+          cp kernel/arch/arm64/configs/taoyao_defconfig reports/input.defconfig
+          . kernel/build.config.constants
+          test "$BRANCH" = android16-6.12
+          test "$KMI_GENERATION" = 6
+          test "$CLANG_VERSION" = r536225
+          test "$RUSTC_VERSION" = 1.82.0.p2
+          echo "TC_ROOT=$RUNNER_TEMP/tc" >> "$GITHUB_ENV"
+          echo "CLANG_REV=$CLANG_VERSION" >> "$GITHUB_ENV"
+          echo "RUSTC_VER=$RUSTC_VERSION" >> "$GITHUB_ENV"
+      - name: Apply only reviewed four-patch candidate to isolated source
+        run: |
+          set -euo pipefail
+          patches=(
+            patches/K009.8.1.10/0001-dwc3-msm-conditional-nop-phy.patch
+            patches/K009.8.1.11/0002-ipa-vidc-taoyao-pas-softdep.patch
+            patches/K009.8.1.11/0003-ipa-taoyao-smmu-softdep.patch
+            patches/K009.8.1.11/0004-adreno-taoyao-governor-softdep.patch
+          )
+          hashes=(fd92a41a0d543dcaa6d2479a2a06a5027fd2147c df83f674e08c52c37fc83731fbf343af0be51d72 35fffc0bfd172cd6597d283c81ac4f73da797ff7 1e7f53180aacea841333225e3c70b76012b76474)
+          sources=(
+            drivers/usb/dwc3/dwc3-msm-core.c
+            techpack/dataipa/drivers/platform/msm/ipa/ipa_v3/ipa.c
+            techpack/video/msm/vidc/msm_v4l2_vidc.c
+            techpack/graphics/adreno.c
+          )
+          source_hashes=(c2b70479c5b799efca32f914dfc2407a04fbc2a8 f92a17bb47762dda15f3c2eaeac71422c259eb5e 33da5b35d7447b204e9d4e1c81b9e3c3fbae25d6 85bb45af83054651ce5d85612dd1c3318054305f)
+          for i in "${!sources[@]}"; do
+            test "$(git -C kernel hash-object "${sources[$i]}")" = "${source_hashes[$i]}"
+          done
+          for i in "${!patches[@]}"; do
+            p="$GITHUB_WORKSPACE/${patches[$i]}"
+            test "$(git hash-object "$p")" = "${hashes[$i]}"
+            git -C kernel apply --index --check "$p"
+            git -C kernel apply --index "$p"
+          done
+          git -C kernel diff --cached --check
+          git -C kernel diff --exit-code
+          printf '%s\n' "${sources[@]}" | sort > reports/expected-patched-paths.txt
+          git -C kernel diff --cached --name-only | sort > reports/actual-patched-paths.txt
+          cmp reports/expected-patched-paths.txt reports/actual-patched-paths.txt
+          git -C kernel diff --cached --binary > reports/applied-patches.diff
+          git -C kernel write-tree > reports/patched-source-tree.txt
+          sha256sum "${patches[@]}" > reports/patch-series.sha256
+          touch reports/patch-application.pass
+      - name: Setup Clang, Rust, bindgen, and pahole
+        id: tc-setup
+        run: |
+          set -euo pipefail
+          TC="$TC_ROOT"
+          TC_CLANG="$TC/clang-${CLANG_REV}"
+          TC_RUST="$TC/rust-${RUSTC_VER}"
+          TC_BINDGEN="$TC/bindgen-${BINDGEN_VERSION}"
+          TC_PAHOLE="$TC/pahole-${PAHOLE_TAG}"
+          mkdir -p "$TC"
+
+          exec 9>"$TC/.tc.lock"
+          flock 9
+
+          PAHOLE_BIN=""
+          if command -v pahole >/dev/null 2>&1; then
+            SYS_PV=$(pahole --version 2>/dev/null | sed -nE 's/^v?([0-9]+)\.([0-9]+).*/\1 \2/p' | head -n1)
+            if [ -n "$SYS_PV" ]; then
+              set -- $SYS_PV
+              if [ "$1" -gt 1 ] || { [ "$1" -eq 1 ] && [ "$2" -ge 26 ]; }; then
+                PAHOLE_BIN=$(command -v pahole)
+              fi
+            fi
+          fi
+          if [ -z "$PAHOLE_BIN" ]; then
+            if [ ! -x "$TC_PAHOLE/bin/pahole" ]; then
+              PAHOLE_OK=0
+              TMP_DW=$(mktemp -d "${RUNNER_TEMP}/dwarves.XXXXXX")
+              for attempt in 1 2 3; do
+                rm -rf "$TMP_DW/src"
+                if git clone -q --depth=1 --branch "$PAHOLE_TAG" --recurse-submodules --shallow-submodules \
+                    https://github.com/acmel/dwarves.git "$TMP_DW/src"; then
+                  PAHOLE_OK=1
+                  break
+                fi
+                sleep $(( attempt * 3 ))
+              done
+              if [ "$PAHOLE_OK" -ne 1 ]; then
+                rm -rf "$TMP_DW"
+                echo "Failed to clone dwarves ($PAHOLE_TAG)" >&2
+                exit 1
+              fi
+              git -C "$TMP_DW/src" rev-parse HEAD > "$GITHUB_WORKSPACE/reports/pahole-source-commit.txt"
+              rm -rf "$TC_PAHOLE.tmp" "$TC_PAHOLE"
+              cmake -S "$TMP_DW/src" -B "$TMP_DW/build" \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+                -DCMAKE_INSTALL_PREFIX="$TC_PAHOLE" \
+                -DCMAKE_INSTALL_LIBDIR=lib \
+                -DCMAKE_BUILD_RPATH="$TC_PAHOLE/lib" \
+                -DCMAKE_INSTALL_RPATH="$TC_PAHOLE/lib" \
+                -Wno-dev >/dev/null
+              cmake --build "$TMP_DW/build" -j"$(nproc)" >/dev/null
+              cmake --install "$TMP_DW/build" >/dev/null
+              rm -rf "$TMP_DW"
+            fi
+            echo "$TC_PAHOLE/bin" >> "$GITHUB_PATH"
+          fi
+
+          if [ ! -x "$TC_CLANG/bin/clang" ]; then
+            CLANG_OK=0
+            TMP_CL=$(mktemp -d "${RUNNER_TEMP}/clang.XXXXXX")
+            for ref in main-kernel-2025 android16-release main; do
+              for attempt in 1 2 3; do
+                rm -rf "$TMP_CL/git" "$TC_CLANG.tmp"
+                if git clone -q --depth=1 --filter=blob:none --no-checkout --branch "$ref" \
+                    https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
+                    "$TMP_CL/git" \
+                  && git -C "$TMP_CL/git" sparse-checkout init --cone \
+                  && git -C "$TMP_CL/git" sparse-checkout set "clang-${CLANG_REV}" \
+                  && git -C "$TMP_CL/git" checkout -q HEAD \
+                  && [ -x "$TMP_CL/git/clang-${CLANG_REV}/bin/clang" ]; then
+                  git -C "$TMP_CL/git" rev-parse HEAD > "$GITHUB_WORKSPACE/reports/clang-prebuilt-commit.txt"
+                  rm -rf "$TC_CLANG"
+                  mv "$TMP_CL/git/clang-${CLANG_REV}" "$TC_CLANG"
+                  rm -rf "$TMP_CL"
+                  CLANG_OK=1
+                  break 2
+                fi
+                sleep $(( attempt * 5 ))
+              done
+            done
+            rm -rf "$TMP_CL"
+            if [ "$CLANG_OK" -ne 1 ]; then
+              echo "Failed to fetch AOSP clang-${CLANG_REV}" >&2
+              exit 1
+            fi
+          fi
+
+          if ! "$TC_CLANG/bin/clang" --version >/dev/null 2>&1; then
+            if [ -f /etc/arch-release ] && ldd "$TC_CLANG/bin/clang" 2>/dev/null | grep -q 'libxml2\.so\.2 => not found'; then
+              if [ "$(id -u)" -eq 0 ]; then
+                pacman -S --needed --noconfirm libxml2-legacy || \
+                  pacman -Sy --needed --noconfirm libxml2-legacy
+              elif sudo -n true 2>/dev/null; then
+                sudo -n pacman -S --needed --noconfirm libxml2-legacy || \
+                  sudo -n pacman -Sy --needed --noconfirm libxml2-legacy
+              fi
+            fi
+            if ! "$TC_CLANG/bin/clang" --version >/dev/null; then
+              ldd "$TC_CLANG/bin/clang" >&2 || true
+              exit 1
+            fi
+          fi
+
+          PREBUILT_RUST=0
+          if [ -x "$TC_RUST/bin/rustc" ] && "$TC_RUST/bin/rustc" --version >/dev/null 2>&1; then
+            PREBUILT_RUST=1
+          else
+            RV_BASE="${RUSTC_VER%.p*}"
+            TMP_RS=$(mktemp -d "${RUNNER_TEMP}/rust.XXXXXX")
+            for ref in main-kernel-2025 main; do
+              for v in "$RUSTC_VER" "$RV_BASE"; do
+                for attempt in 1 2; do
+                  rm -rf "$TMP_RS/git"
+                  if git clone -q --depth=1 --filter=blob:none --no-checkout --branch "$ref" \
+                      https://android.googlesource.com/platform/prebuilts/rust \
+                      "$TMP_RS/git" 2>/dev/null \
+                    && git -C "$TMP_RS/git" sparse-checkout init --cone \
+                    && git -C "$TMP_RS/git" sparse-checkout set "linux-x86/$v" \
+                    && git -C "$TMP_RS/git" checkout -q HEAD 2>/dev/null \
+                    && [ -x "$TMP_RS/git/linux-x86/$v/bin/rustc" ] \
+                    && "$TMP_RS/git/linux-x86/$v/bin/rustc" --version | grep -q "^rustc $RV_BASE"; then
+                    git -C "$TMP_RS/git" rev-parse HEAD > "$GITHUB_WORKSPACE/reports/rust-prebuilt-commit.txt"
+                    rm -rf "$TC_RUST"
+                    mv "$TMP_RS/git/linux-x86/$v" "$TC_RUST"
+                    PREBUILT_RUST=1
+                    break 3
+                  fi
+                  sleep 3
+                done
+              done
+            done
+            rm -rf "$TMP_RS"
+            if [ "$PREBUILT_RUST" -eq 0 ]; then
+              echo "::warning::Android prebuilt Rust ($RUSTC_VER) unavailable; falling back to rustup $RUST_FALLBACK"
+              rm -rf "$TC_RUST"
+              if ! command -v rustup >/dev/null 2>&1; then
+                curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+              fi
+              export PATH="$HOME/.cargo/bin:$PATH"
+              rustup toolchain install "$RUST_FALLBACK" --profile minimal --component rust-src
+              cp -a "$(rustup run "$RUST_FALLBACK" rustc --print sysroot)" "$TC_RUST"
+            fi
+          fi
+          echo "prebuilt_rust=$PREBUILT_RUST" >> "$GITHUB_OUTPUT"
+
+          if [ ! -x "$TC_BINDGEN/bin/bindgen" ]; then
+            if ! command -v cargo >/dev/null 2>&1 && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+            fi
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rm -rf "$TC_BINDGEN.tmp"
+            cargo install --locked --root "$TC_BINDGEN.tmp" bindgen-cli --version "$BINDGEN_VERSION"
+            rm -rf "$TC_BINDGEN"
+            mv "$TC_BINDGEN.tmp" "$TC_BINDGEN"
+          fi
+
+          flock -u 9
+
+          LIBCLANG_DIR=""
+          for d in "$TC_CLANG/lib" "$TC_CLANG/lib64" \
+            $(ls -d /usr/lib/llvm-*/lib 2>/dev/null | sort -V | tail -n1) /usr/lib; do
+            if [ -d "$d" ] && ls "$d"/libclang*.so* >/dev/null 2>&1; then
+              LIBCLANG_DIR=$(realpath "$d")
+              break
+            fi
+          done
+          if [ -z "$LIBCLANG_DIR" ]; then
+            echo "Failed to locate libclang.so directory for bindgen" >&2
+            exit 1
+          fi
+          SYSROOT=$("$TC_RUST/bin/rustc" --print sysroot)
+          RUST_SRC=$(find "$SYSROOT" -path '*/library/core/src/lib.rs' -print -quit)
+          if [ -z "$RUST_SRC" ]; then
+            echo "Failed to locate Rust library/core/src/lib.rs under $SYSROOT" >&2
+            exit 1
+          fi
+          "$TC_BINDGEN/bin/bindgen" --version >/dev/null
+          echo "LIBCLANG_PATH=$LIBCLANG_DIR" >> "$GITHUB_ENV"
+          echo "RUST_LIB_SRC=${RUST_SRC%/core/src/lib.rs}" >> "$GITHUB_ENV"
+          echo "$TC_CLANG/bin" >> "$GITHUB_PATH"
+          echo "$TC_RUST/bin" >> "$GITHUB_PATH"
+          echo "$TC_BINDGEN/bin" >> "$GITHUB_PATH"
+
+      - name: Record actual toolchain and check stock vendor UAPI and device tree
+        run: |
+          set -euo pipefail
+          clang --version > reports/clang-version.txt
+          rustc --version --verbose > reports/rust-version.txt
+          bindgen --version > reports/bindgen-version.txt
+          pahole --version > reports/pahole-version.txt
+          ld.lld --version > reports/lld-version.txt
+          sha256sum "$(readlink -f "$(command -v clang)")" "$(readlink -f "$(command -v rustc)")" "$(readlink -f "$(command -v ld.lld)")" > reports/toolchain-binaries.sha256
+          grep -F r536225 reports/clang-version.txt
+          grep -F 'rustc 1.82.0' reports/rust-version.txt
+          cd kernel
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/dtcheck.py --kernel . \
+            --base arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dts \
+            --overlay arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtso \
+            --cpp clang 2>&1 | tee ../reports/device-tree-check.log
+          PYTHONDONTWRITEBYTECODE=1 UAPICHECK_CC=clang python3 scripts/checks/uapicheck/uapicheck.py check \
+            --tree . --config "arch/arm64/configs/$DEFCONFIG" --github 2>&1 | tee ../reports/vendor-uapi-check.log
+          touch ../reports/static-checks.pass
+      - name: Resolve clean configuration and compile Image modules DTBs
+        run: |
+          set -euo pipefail
+          cd kernel
+          args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 KBUILD_BUILD_USER=Monkipnet KBUILD_BUILD_HOST=taoyao-k009 LOCALVERSION=-K009.1.4)
+          make "${args[@]}" rustavailable
+          make "${args[@]}" "$DEFCONFIG"
+          scripts/config --file out/.config -d LOCALVERSION_AUTO
+          RLLVM=$(rustc --version --verbose | sed -n 's/^LLVM version: //p')
+          CLLVM=$(clang --version | sed -nE '1s/.*clang version ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')
+          if [ "$RLLVM" != "$CLLVM" ]; then
+            scripts/config --file out/.config -d RUST_INLINE_HELPERS
+            printf 'Rust LLVM %s differs from Clang LLVM %s; disabled RUST_INLINE_HELPERS only\n' "$RLLVM" "$CLLVM" > ../reports/rust-inline-helpers-note.txt
+          fi
+          make "${args[@]}" olddefconfig
+          cp out/.config ../reports/resolved.config
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/cfgcheck.py "arch/arm64/configs/$DEFCONFIG" out/.config \
+            --ignore CONFIG_LOCALVERSION CONFIG_LOCALVERSION_AUTO CONFIG_RUST_INLINE_HELPERS
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          s=Path('out/.config').read_text()
+          for k in ['ARM64','ARCH_QCOM','ARCH_YUPIK','MODULES','MODVERSIONS','CFI_CLANG','MODULE_SIG','MODULE_SIG_ALL','SECURITY_SELINUX','RUST','ASHMEM','ANDROID_BINDER_IPC']:
+              assert f'CONFIG_{k}=y' in s.splitlines(),k
+          assert not re.search(r'(?m)^CONFIG_(?:KSU|KERNELSU|SUKISU|APATCH|MAGISK)[A-Z0-9_]*=[ym]$',s)
+          assert not re.search(r'(?m)^CONFIG_ARCH_MEDIATEK=y$',s)
+          PY
+          test ! -e KernelSU
+          test ! -e drivers/kernelsu
+          touch ../reports/config.pass
+          make -j2 "${args[@]}" headers 2>&1 | tee ../reports/headers.log
+          make -k -j2 "${args[@]}" Image modules dtbs 2>&1 | tee ../reports/build.log
+          test -s out/arch/arm64/boot/Image
+          test -s out/vmlinux
+          test -s out/Module.symvers
+          test -s out/modules.order
+          test -s out/modules.builtin
+          test -s out/modules.builtin.modinfo
+          test -s out/arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dtb
+          test -s out/arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtbo
+          make -s "${args[@]}" kernelrelease > ../reports/kernelrelease.txt
+          grep -Eq '^6\.12\.96[-+]' ../reports/kernelrelease.txt
+          git diff --exit-code
+          test "$(git write-tree)" = "$(cat ../reports/patched-source-tree.txt)"
+          touch ../reports/build.pass
+          llvm-readelf -h -l out/vmlinux > ../reports/vmlinux-readelf.txt
+          sha256sum out/vmlinux out/arch/arm64/boot/Image > ../reports/core-binary.sha256
+      - name: Check binary formats and archive raw build products for analysis only
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json,struct,subprocess,re
+          b=Path('kernel/out');r=Path('reports')
+          release=(r/'kernelrelease.txt').read_text().strip()
+          files=['arch/arm64/boot/Image','vmlinux','Module.symvers','modules.order','modules.builtin','modules.builtin.modinfo','System.map','.config','arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dtb','arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtbo']
+          def header(p,n=64):
+              with p.open('rb') as f:return f.read(n)
+          def digest(p):
+              h=hashlib.sha256()
+              with p.open('rb') as f:
+                  for data in iter(lambda:f.read(1024*1024),b''):h.update(data)
+              return h.hexdigest()
+          assert header(b/files[0])[56:60]==b'ARM\x64'
+          h=header(b/'vmlinux')
+          etype,machine=struct.unpack_from('<HH',h,16)
+          relocatable='CONFIG_RELOCATABLE=y' in (b/'.config').read_text().splitlines()
+          assert h[:6]==b'\x7fELF\x02\x01' and machine==183 and (etype==2 or (etype==3 and relocatable)),(h.hex(),etype,machine,relocatable)
+          entry,phoff=struct.unpack_from('<QQ',h,24)
+          phentsize,phnum=struct.unpack_from('<HH',h,54)
+          assert phentsize==56 and 0<phnum<4096 and phoff+phentsize*phnum<=(b/'vmlinux').stat().st_size
+          executable=False
+          with (b/'vmlinux').open('rb') as f:
+              f.seek(phoff)
+              for _ in range(phnum):
+                  kind,flags,offset,vaddr,paddr,filesz,memsz,alignment=struct.unpack('<II6Q',f.read(56))
+                  if kind==1:
+                      assert filesz<=memsz and offset+filesz<=(b/'vmlinux').stat().st_size
+                      if flags&1 and vaddr<=entry<vaddr+memsz:executable=True
+          assert executable,'ELF entry is not within an executable PT_LOAD segment'
+          (r/'vmlinux-elf.json').write_text(json.dumps({'type':etype,'machine':machine,'relocatable':relocatable,'entry':hex(entry),'executable_load_segment':executable},indent=2)+'\n')
+          for f in files[-2:]:assert header(b/f,4)==b'\xd0\x0d\xfe\xed',f
+          # Reproduce pinned Kbuild's modules.builtin derivation from raw NUL records.
+          # Preserve both files; do not synthesize an inventory from .config.
+          raw=(b/'modules.builtin.modinfo').read_bytes()
+          assert raw and raw.endswith(b'\0'),'missing NUL-terminated builtin metadata'
+          records=[x for x in raw.split(b'\0') if x]
+          derived=[]
+          for record in records:
+              m=re.fullmatch(rb'[A-Za-z0-9:_]+\.file=(.*)',record)
+              if not m:continue
+              for name in m.group(1).split(b' '):
+                  assert name,'empty Kbuild file token'
+                  p=name.decode('utf-8','strict')
+                  assert not Path(p).is_absolute() and '..' not in Path(p).parts,p
+                  item='kernel/'+p+'.ko'
+                  if not derived or derived[-1]!=item:derived.append(item)
+          actual=(b/'modules.builtin').read_text().splitlines()
+          assert actual and actual==derived,'builtin list differs from pinned Kbuild derivation'
+          (r/'builtin-inventory.json').write_text(json.dumps({'stage':'K009.1.4','record_count':len(records),'path_count':len(actual),'unique_paths':len(set(actual)),'list_sha256':digest(b/'modules.builtin'),'modinfo_sha256':digest(b/'modules.builtin.modinfo'),'kbuild_derivation_matches':True,'flash_ready':False},indent=2)+'\n')
+          mods=[]
+          for name in (b/'modules.order').read_text().splitlines():
+              name=name.strip()
+              if not name:continue
+              if name.endswith('.o'):name=name[:-2]+'.ko'
+              p=b/name
+              if not p.is_file() and name.startswith('kernel/'):name=name[7:];p=b/name
+              assert not Path(name).is_absolute() and '..' not in Path(name).parts
+              h=header(p)
+              assert h[:6]==b'\x7fELF\x02\x01' and struct.unpack_from('<HH',h,16)==(1,183),name
+              vm=subprocess.check_output(['modinfo','-F','vermagic',str(p)],text=True).strip()
+              assert vm.split()[0]==release and 'modversions' in vm,(name,vm)
+              mods.append({'path':name,'sha256':digest(p),'vermagic':vm})
+          assert mods and len(mods)==len({m['path'] for m in mods})
+          files+= [m['path'] for m in mods]
+          manifest={'stage':'K009.1.4','source_commit':(r/'source-commit.txt').read_text().strip(),'patched_source_tree':(r/'patched-source-tree.txt').read_text().strip(),'kernelrelease':release,'module_count':len(mods),'files':{f:{'sha256':digest(b/f),'bytes':(b/f).stat().st_size} for f in files},'modules':mods,'image_compiled':True,'modules_linked':True,'builtin_metadata_included':True,'dtb_dtbo_compiled':True,'stock_vendor_runtime_verified':False,'flash_ready':False}
+          (r/'binary-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+          (r/'archive-files.txt').write_text('\n'.join(files)+'\n')
+          PY
+          fdtoverlay -i kernel/out/arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dtb -o reports/merged-device-tree.dtb kernel/out/arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtbo
+          mkdir -p binaries
+          tar -C kernel/out -T reports/archive-files.txt -cf - | zstd -T2 -3 -o binaries/K009.1.4-6.12.96-taoyao-NOT-FLASHABLE.tar.zst
+          sha256sum binaries/*.tar.zst > reports/binary-package.sha256
+          touch reports/package.pass
+      - name: Verify actual changed module softdep metadata
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,subprocess
+          root=Path('kernel/out')
+          manifest=json.loads(Path('reports/binary-manifest.json').read_text())
+          byname={}
+          for row in manifest['modules']:
+              p=root/row['path']
+              n=subprocess.check_output(['modinfo','-F','name',str(p)],text=True).strip()
+              if n in byname:raise ValueError('duplicate module name '+n)
+              byname[n]=p
+          changes={
+              'dwc3_msm':({'phy_generic'},{'phy_msm_snps_hs','phy_msm_ssusb_qmp','eud'}),
+              'ipam':({'subsys_pil_tz','qcom_arm_smmu_mod'},{'qcom_q6v5_pas','arm_smmu'}),
+              'msm_vidc':({'subsys_pil_tz'},{'qcom_q6v5_pas'}),
+              'msm_kgsl':({'governor_msm_adreno_ro'},{'arm_smmu','nvmem_qfprom','socinfo','governor_msm_adreno_tz','governor_gpubw_mon'}),
+          }
+          result={}
+          for name,(banned,expected) in changes.items():
+              raw=subprocess.check_output(['modinfo','-F','softdep',str(byname[name])],text=True)
+              words={x.replace('-','_') for x in raw.split() if x not in ('pre:','post:')}
+              assert not words&banned,(name,raw)
+              assert expected<=words,(name,raw)
+              assert expected<=set(byname),(name,expected-set(byname))
+              result[name]=raw.splitlines()
+          Path('reports/patched-softdep.json').write_text(json.dumps({'modules':result,'verified_metadata_only':True,'runtime_verified':False,'flash_ready':False},indent=2)+'\n')
+          PY
+          touch reports/softdep-metadata.pass
+      - name: Install and sign module copies with the same build key
+        run: |
+          set -euo pipefail
+          grep -Fx CONFIG_MODULE_SIG_ALL=y kernel/out/.config
+          grep -Fx 'CONFIG_MODULE_SIG_KEY="certs/signing_key.pem"' kernel/out/.config
+          grep -Fx '# CONFIG_MODULE_COMPRESS is not set' kernel/out/.config
+          cd kernel
+          sha256sum -c ../reports/core-binary.sha256
+          args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 KBUILD_BUILD_USER=Monkipnet KBUILD_BUILD_HOST=taoyao-k009 LOCALVERSION=-K009.1.4)
+          umask 077
+          make -j2 "${args[@]}" INSTALL_MOD_PATH="$RUNNER_TEMP/signed-install" modules_install 2>&1 | tee ../reports/modules-install.log
+          sha256sum -c ../reports/core-binary.sha256
+          cmp out/.config ../reports/resolved.config
+          cd ..
+          python3 tools/k009_8_1_4_signed_install.py --build kernel/out --install "$RUNNER_TEMP/signed-install" --output reports/signed-module-inventory.json
+          test "$(jq -r .module_count reports/signed-module-inventory.json)" = "$(jq -r .module_count reports/binary-manifest.json)"
+          cp kernel/out/certs/signing_key.x509 reports/module-signing-public.x509
+          release=$(cat reports/kernelrelease.txt)
+          root="$RUNNER_TEMP/signed-install/lib/modules/$release"
+          python3 - "$root" <<'PY'
+          import sys,json
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          rows=json.loads(Path('reports/signed-module-inventory.json').read_text())['modules']
+          paths=['kernel/'+r['path'] for r in rows]
+          for p in sorted(root.glob('modules.*')):
+              if p.is_file() and not p.is_symlink():paths.append(p.name)
+          assert 'modules.builtin' in paths and 'modules.builtin.modinfo' in paths
+          assert all((root/p).is_file() and not (root/p).is_symlink() for p in paths)
+          Path('reports/signed-archive-files.txt').write_text('\n'.join(paths)+'\n')
+          PY
+          tar -C "$root" -T reports/signed-archive-files.txt -cf - | zstd -T2 -3 -o binaries/K009.1.4-signed-module-install-NOT-FLASHABLE.tar.zst
+          sha256sum binaries/*.tar.zst > reports/binary-package.sha256
+          touch reports/signed-install.pass
+          # Never upload the build directory or the private signing key.
+      - name: Record result and compiler failures
+        if: always()
+        run: |
+          mkdir -p reports
+          python3 - <<'PY'
+          from pathlib import Path
+          import re,json
+          p=Path('reports');errors=[]
+          for f in p.glob('*.log'):
+              for l in f.read_text(errors='replace').splitlines():
+                  if re.search(r'error:|undefined reference|undefined symbol|No rule to make target|ERROR: modpost',l):errors.append({'file':f.name,'line':l[:1000]})
+          (p/'compiler-errors.json').write_text(json.dumps(errors,indent=2)+'\n')
+          r={'stage':'K009.1.4','patch_application_pass':(p/'patch-application.pass').is_file(),'softdep_metadata_pass':(p/'softdep-metadata.pass').is_file(),'static_checks':(p/'static-checks.pass').is_file(),'config_pass':(p/'config.pass').is_file(),'full_build_pass':(p/'build.pass').is_file(),'binary_package_pass':(p/'package.pass').is_file(),'signed_install_pass':(p/'signed-install.pass').is_file(),'error_lines':len(errors),'stock_vendor_runtime_verified':False,'boot_tested':False,'flash_ready':False}
+          (p/'summary.json').write_text(json.dumps(r,indent=2)+'\n');print(json.dumps(r,indent=2))
+          PY
+          df -h > reports/disk-after.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.1.4-6.12.96-taoyao-reports-NOT-FLASHABLE
+          path: reports/
+          retention-days: 14
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: K009.1.4-6.12.96-taoyao-binaries-NOT-FLASHABLE
+          path: binaries/
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
