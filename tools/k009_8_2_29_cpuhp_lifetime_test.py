@@ -75,9 +75,9 @@ int main(void){
  reset();add_err=-EINVAL;assert(ufs_qcom_register_esi_hotplug(&a)==-EINVAL&&!a.esi_hp_state&&free_calls==1&&!remove_calls&&!a.esi_hp_node.attached);add_err=0;assert(!ufs_qcom_register_esi_hotplug(&a));ufs_qcom_unregister_esi_hotplug(&a);puts("PASS failed instance registration releases state");
  reset();stub=true;assert(!ufs_qcom_register_esi_hotplug(&a)&&!a.esi_hp_state&&!add_calls);ufs_qcom_unregister_esi_hotplug(&a);assert(!remove_calls&&!free_calls);puts("PASS no-hotplug stub path");
  reset();ufs_qcom_unregister_esi_hotplug(&a);assert(ufs_qcom_register_esi_hotplug(&a)==-ESHUTDOWN&&!setup_calls&&!a.esi_hp_lock);puts("PASS permanent removal latch");
- reset();assert(!ufs_qcom_primary_ready());ufs_qcom_save_host_ptr(&a);assert(!ufs_qcom_primary_ready());ha.luns_avail=1;assert(ufs_qcom_primary_ready());ufs_qcom_clear_host_ptr(&a);assert(!ufs_qcom_primary_ready()&&!ufs_qcom_hosts_lock);puts("PASS primary registry readiness and clear");
- reset();ufs_qcom_save_host_ptr(&a);ufs_qcom_save_host_ptr(&b);ufs_qcom_clear_host_ptr(&a);assert(!ufs_qcom_hosts[0]&&ufs_qcom_hosts[1]==&b);ufs_qcom_clear_host_ptr(&b);assert(!ufs_qcom_hosts[1]);puts("PASS clear only matching host");
- reset();da.alias=0;ufs_qcom_save_host_ptr(&a);da.alias=3;ufs_qcom_save_host_ptr(&a);assert(log_calls==2&&!ufs_qcom_hosts[0]&&!ufs_qcom_hosts[1]);da.of_node=NULL;ufs_qcom_save_host_ptr(&a);assert(log_calls==2);puts("PASS invalid alias and missing DT");
+ reset();assert(!ufs_qcom_primary_ready());ufs_qcom_save_host_ptr(&ha);assert(!ufs_qcom_primary_ready());ha.luns_avail=1;assert(ufs_qcom_primary_ready());ufs_qcom_clear_host_ptr(&a);assert(!ufs_qcom_primary_ready()&&!ufs_qcom_hosts_lock);puts("PASS primary registry readiness and clear");
+ reset();ufs_qcom_save_host_ptr(&ha);ufs_qcom_save_host_ptr(&hb);ufs_qcom_clear_host_ptr(&a);assert(!ufs_qcom_hosts[0]&&ufs_qcom_hosts[1]==&b);ufs_qcom_clear_host_ptr(&b);assert(!ufs_qcom_hosts[1]);puts("PASS clear only matching host");
+ reset();da.alias=0;ufs_qcom_save_host_ptr(&ha);da.alias=3;ufs_qcom_save_host_ptr(&ha);assert(log_calls==2&&!ufs_qcom_hosts[0]&&!ufs_qcom_hosts[1]);da.of_node=NULL;ufs_qcom_save_host_ptr(&ha);assert(log_calls==2);puts("PASS invalid alias and missing DT");
  puts("10 CPUHP lifetime and registry host checks PASS; kernel concurrency and policy lifetime remain HOLD");return 0;
 }
 '''
