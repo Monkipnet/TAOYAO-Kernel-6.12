@@ -1,0 +1,55 @@
+name: K009.8.2.16 UFS EH contract characterization
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-16-eh-contract.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 8a186dc1be3ced08086e2a81ab9bdef2574fe76f
+          persist-credentials: false
+      - name: Verify exact donor and current HCE patch series
+        run: |
+          set -euo pipefail
+          mkdir -p review/drivers/ufs/core reports
+          cd review
+          git init -q
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/core/ufshcd.c -o drivers/ufs/core/ufshcd.c
+          test "$(git hash-object drivers/ufs/core/ufshcd.c)" = 4ecab2e4e586dd152db411d06a7e287c94f305a8
+          git add .
+          git -c user.name=CI -c user.email=ci@example.invalid commit -qm baseline
+          cp drivers/ufs/core/ufshcd.c ../donor-ufshcd.c
+          p=../patches/K009.8.2.8/0008-ufs-checked-key-reprogramming.patch
+          test "$(git hash-object "$p")" = 039c78c200a21476d5a009aad08f66a75c2b844e
+          git apply --include=drivers/ufs/core/ufshcd.c --index --check "$p"
+          git apply --include=drivers/ufs/core/ufshcd.c --index "$p"
+          p=../patches/K009.8.2.9/0009-ufs-ice-hce-error-propagation.patch
+          test "$(git hash-object "$p")" = 7b92c6390d35211bc74edcc1c0c135e59bfd351e
+          git apply --include=drivers/ufs/core/ufshcd.c --index --check "$p"
+          git apply --include=drivers/ufs/core/ufshcd.c --index "$p"
+          test "$(git hash-object drivers/ufs/core/ufshcd.c)" = aaf7de3820980438c35c87b1c1dd222e6b791083
+          git diff --cached --check
+          git hash-object drivers/ufs/core/ufshcd.c > ../reports/patched-blob.txt
+      - name: Characterize actual functions before and after HCE patches
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_16_eh_contract_test.py donor-ufshcd.c | tee reports/donor.log
+          python3 tools/k009_8_2_16_eh_contract_test.py review/drivers/ufs/core/ufshcd.c | tee reports/candidate.log
+          cmp reports/donor.log reports/candidate.log
+          grep -Fx '6 balance/control cases PASS; 8 ignored failures reproduced; NOT a safety pass' reports/candidate.log
+          touch reports/characterization.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.16-eh-contract-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
