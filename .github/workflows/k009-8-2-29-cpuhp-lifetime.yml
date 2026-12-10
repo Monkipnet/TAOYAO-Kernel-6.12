@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: e68f62090368f750d86441935bd3f5b211d48677
+          ref: 70348f8e24cf6ff70ac835ad560a11e919c4019d
           persist-credentials: false
       - name: Verify exact donor and sequential core patches
         run: |
@@ -88,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: e68f62090368f750d86441935bd3f5b211d48677
+          ref: 70348f8e24cf6ff70ac835ad560a11e919c4019d
           persist-credentials: false
       - name: Verify exact host source and sequential patches
         run: |
