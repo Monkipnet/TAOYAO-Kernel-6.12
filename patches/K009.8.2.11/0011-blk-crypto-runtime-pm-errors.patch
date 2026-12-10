@@ -1,0 +1,115 @@
+diff --git a/block/blk-crypto-profile.c b/block/blk-crypto-profile.c
+--- a/block/blk-crypto-profile.c
++++ b/block/blk-crypto-profile.c
+@@ -42,16 +42,22 @@
+ 	struct blk_crypto_profile *profile;
+ };
+ 
+-static inline void blk_crypto_hw_enter(struct blk_crypto_profile *profile)
+-{
++static inline int blk_crypto_hw_enter(struct blk_crypto_profile *profile)
++{
++	int err;
++
+ 	/*
+ 	 * Calling into the driver requires profile->lock held and the device
+ 	 * resumed.  But we must resume the device first, since that can acquire
+ 	 * and release profile->lock via blk_crypto_reprogram_all_keys().
+ 	 */
+-	if (profile->dev)
+-		pm_runtime_get_sync(profile->dev);
+-	down_write(&profile->lock);
++	if (profile->dev) {
++		err = pm_runtime_resume_and_get(profile->dev);
++		if (err < 0)
++			return err;
++	}
++	down_write(&profile->lock);
++	return 0;
+ }
+ 
+ static inline void blk_crypto_hw_exit(struct blk_crypto_profile *profile)
+@@ -269,7 +275,9 @@
+ 		goto success;
+ 
+ 	for (;;) {
+-		blk_crypto_hw_enter(profile);
++		err = blk_crypto_hw_enter(profile);
++		if (err)
++			return errno_to_blk_status(err);
+ 		slot = blk_crypto_find_and_grab_keyslot(profile, key);
+ 		if (slot) {
+ 			blk_crypto_hw_exit(profile);
+@@ -375,11 +383,14 @@
+ 			   const struct blk_crypto_key *key)
+ {
+ 	struct blk_crypto_keyslot *slot;
++	bool hw_ready;
+ 	int err;
+ 
+ 	if (profile->num_slots == 0) {
+ 		if (profile->ll_ops.keyslot_evict) {
+-			blk_crypto_hw_enter(profile);
++			err = blk_crypto_hw_enter(profile);
++			if (err)
++				return err;
+ 			err = profile->ll_ops.keyslot_evict(profile, key, -1);
+ 			blk_crypto_hw_exit(profile);
+ 			return err;
+@@ -387,22 +398,28 @@
+ 		return 0;
+ 	}
+ 
+-	blk_crypto_hw_enter(profile);
++	err = blk_crypto_hw_enter(profile);
++	hw_ready = !err;
++	/* The key can be freed by the caller even when resume fails. */
++	if (!hw_ready)
++		down_write(&profile->lock);
+ 	slot = blk_crypto_find_keyslot(profile, key);
+ 	if (!slot) {
+ 		/*
+ 		 * Not an error, since a key not in use by I/O is not guaranteed
+ 		 * to be in a keyslot.  There can be more keys than keyslots.
+ 		 */
+-		err = 0;
+ 		goto out;
+ 	}
+ 
+ 	if (WARN_ON_ONCE(atomic_read(&slot->slot_refs) != 0)) {
+ 		/* BUG: key is still in use by I/O */
+-		err = -EBUSY;
+-		goto out_remove;
+-	}
++		if (!err)
++			err = -EBUSY;
++		goto out_remove;
++	}
++	if (!hw_ready)
++		goto out_remove;
+ 	err = profile->ll_ops.keyslot_evict(profile, key,
+ 					    blk_crypto_keyslot_index(slot));
+ out_remove:
+@@ -413,7 +430,10 @@
+ 	hlist_del(&slot->hash_node);
+ 	slot->key = NULL;
+ out:
+-	blk_crypto_hw_exit(profile);
++	if (hw_ready)
++		blk_crypto_hw_exit(profile);
++	else
++		up_write(&profile->lock);
+ 	return err;
+ }
+ 
+@@ -533,7 +553,9 @@
+ 		return -EOPNOTSUPP;
+ 	if (!profile->ll_ops.derive_sw_secret)
+ 		return -EOPNOTSUPP;
+-	blk_crypto_hw_enter(profile);
++	err = blk_crypto_hw_enter(profile);
++	if (err)
++		return err;
+ 	err = profile->ll_ops.derive_sw_secret(profile, eph_key, eph_key_size,
+ 					       sw_secret);
+ 	blk_crypto_hw_exit(profile);
