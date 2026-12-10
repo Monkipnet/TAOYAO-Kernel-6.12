@@ -1,0 +1,253 @@
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -352,7 +352,7 @@
+ 					 struct ufs_vreg *vreg);
+ static void ufshcd_wb_toggle_buf_flush_during_h8(struct ufs_hba *hba,
+ 						 bool enable);
+-static void ufshcd_hba_vreg_set_lpm(struct ufs_hba *hba);
++static int ufshcd_hba_vreg_set_lpm(struct ufs_hba *hba);
+ static int ufshcd_hba_vreg_set_hpm(struct ufs_hba *hba);
+ 
+ void ufshcd_enable_irq(struct ufs_hba *hba)
+@@ -2002,73 +2002,96 @@
+ }
+ EXPORT_SYMBOL_GPL(ufshcd_hold);
+ 
+-static void ufshcd_gate_work(struct work_struct *work)
+-{
+-	struct ufs_hba *hba = container_of(work, struct ufs_hba,
+-			clk_gating.gate_work.work);
+-	int ret;
+-
+-	scoped_guard(spinlock_irqsave, &hba->clk_gating.lock) {
+-		/*
+-		 * In case you are here to cancel this work the gating state
+-		 * would be marked as REQ_CLKS_ON. In this case save time by
+-		 * skipping the gating work and exit after changing the clock
+-		 * state to CLKS_ON.
+-		 */
+-		if (hba->clk_gating.is_suspended ||
+-		    hba->clk_gating.state != REQ_CLKS_OFF) {
+-			hba->clk_gating.state = CLKS_ON;
+-			trace_ufshcd_clk_gating(hba,
+-						hba->clk_gating.state);
+-			return;
+-		}
+-
+-		if (hba->clk_gating.active_reqs)
+-			return;
+-	}
+-
+-	scoped_guard(spinlock_irqsave, hba->host->host_lock) {
+-		if (ufshcd_is_ufs_dev_busy(hba) ||
+-		    hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL)
+-			return;
+-	}
+-
+-	/* put the link into hibern8 mode before turning off clocks */
+-	if (ufshcd_can_hibern8_during_gating(hba)) {
+-		ret = ufshcd_uic_hibern8_enter(hba);
+-		if (ret) {
+-			hba->clk_gating.state = CLKS_ON;
+-			dev_err(hba->dev, "%s: hibern8 enter failed %d\n",
+-					__func__, ret);
+-			trace_ufshcd_clk_gating(hba,
+-						hba->clk_gating.state);
+-			return;
+-		}
+-		ufshcd_set_link_hibern8(hba);
+-	}
+-
+-	ufshcd_disable_irq(hba);
+-
+-	ufshcd_setup_clocks(hba, false);
+-
+-	/* Put the host controller in low power mode if possible */
+-	ufshcd_hba_vreg_set_lpm(hba);
+-	/*
+-	 * In case you are here to cancel this work the gating state
+-	 * would be marked as REQ_CLKS_ON. In this case keep the state
+-	 * as REQ_CLKS_ON which would anyway imply that clocks are off
+-	 * and a request to turn them on is pending. By doing this way,
+-	 * we keep the state machine in tact and this would ultimately
+-	 * prevent from doing cancel work multiple times when there are
+-	 * new requests arriving before the current cancel work is done.
+-	 */
+-	guard(spinlock_irqsave)(&hba->clk_gating.lock);
+-	if (hba->clk_gating.state == REQ_CLKS_OFF) {
+-		hba->clk_gating.state = CLKS_OFF;
+-		trace_ufshcd_clk_gating(hba,
+-					hba->clk_gating.state);
+-	}
+-}
++static void ufshcd_gate_work(struct work_struct *work)
++{
++	struct ufs_hba *hba = container_of(work, struct ufs_hba,
++			clk_gating.gate_work.work);
++	int ret;
++	unsigned long flags;
++
++	scoped_guard(spinlock_irqsave, &hba->clk_gating.lock) {
++		/*
++		 * In case you are here to cancel this work the gating state
++		 * would be marked as REQ_CLKS_ON. In this case save time by
++		 * skipping the gating work and exit after changing the clock
++		 * state to CLKS_ON.
++		 */
++		if (hba->clk_gating.is_suspended ||
++		    hba->clk_gating.state != REQ_CLKS_OFF) {
++			if (hba->clk_gating.state == REQ_CLKS_OFF ||
++			    hba->clk_gating.state == REQ_CLKS_ON) {
++				hba->clk_gating.state = CLKS_ON;
++				trace_ufshcd_clk_gating(hba,
++							hba->clk_gating.state);
++			}
++			return;
++		}
++
++		if (hba->clk_gating.active_reqs)
++			return;
++	}
++
++	scoped_guard(spinlock_irqsave, hba->host->host_lock) {
++		if (ufshcd_is_ufs_dev_busy(hba) ||
++		    hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL)
++			return;
++	}
++
++	/* put the link into hibern8 mode before turning off clocks */
++	if (ufshcd_can_hibern8_during_gating(hba)) {
++		ret = ufshcd_uic_hibern8_enter(hba);
++		if (ret) {
++			spin_lock_irqsave(&hba->clk_gating.lock, flags);
++			hba->clk_gating.state = CLKS_ON;
++			spin_unlock_irqrestore(&hba->clk_gating.lock, flags);
++			dev_err(hba->dev, "%s: hibern8 enter failed %d\n",
++					__func__, ret);
++			trace_ufshcd_clk_gating(hba,
++						hba->clk_gating.state);
++			return;
++		}
++		ufshcd_set_link_hibern8(hba);
++	}
++
++	ufshcd_disable_irq(hba);
++
++	ret = ufshcd_setup_clocks(hba, false);
++	if (ret)
++		goto restore;
++
++	/* Put the host controller in low power mode if possible */
++	ret = ufshcd_hba_vreg_set_lpm(hba);
++	if (ret)
++		goto restore;
++	/*
++	 * In case you are here to cancel this work the gating state
++	 * would be marked as REQ_CLKS_ON. In this case keep the state
++	 * as REQ_CLKS_ON which would anyway imply that clocks are off
++	 * and a request to turn them on is pending. By doing this way,
++	 * we keep the state machine in tact and this would ultimately
++	 * prevent from doing cancel work multiple times when there are
++	 * new requests arriving before the current cancel work is done.
++	 */
++	spin_lock_irqsave(&hba->clk_gating.lock, flags);
++	if (hba->clk_gating.state == REQ_CLKS_OFF) {
++		hba->clk_gating.state = CLKS_OFF;
++		trace_ufshcd_clk_gating(hba,
++					hba->clk_gating.state);
++	}
++	spin_unlock_irqrestore(&hba->clk_gating.lock, flags);
++	return;
++
++restore:
++	/* A failed PRE/POST or LPM transition can leave partial state. */
++	dev_err(hba->dev, "%s: gate failed %d\n", __func__, ret);
++	spin_lock_irqsave(&hba->clk_gating.lock, flags);
++	hba->clk_gating.state = REQ_CLKS_ON;
++	trace_ufshcd_clk_gating(hba, hba->clk_gating.state);
++	/* Ordered queue: restore after this gate work returns. */
++	queue_work(hba->clk_gating.clk_gating_workq,
++		   &hba->clk_gating.ungate_work);
++	spin_unlock_irqrestore(&hba->clk_gating.lock, flags);
++}
+ 
+ static void __ufshcd_release(struct ufs_hba *hba)
+ {
+@@ -2070,32 +2093,32 @@
+ 	}
+ }
+ 
+-static void __ufshcd_release(struct ufs_hba *hba)
+-{
+-	lockdep_assert_held(&hba->clk_gating.lock);
+-
+-	if (!ufshcd_is_clkgating_allowed(hba))
+-		return;
+-
+-	hba->clk_gating.active_reqs--;
+-
+-	if (hba->clk_gating.active_reqs || hba->clk_gating.is_suspended ||
+-	    !hba->clk_gating.is_initialized ||
+-	    hba->clk_gating.state == CLKS_OFF)
+-		return;
+-
+-	scoped_guard(spinlock_irqsave, hba->host->host_lock) {
+-		if (ufshcd_has_pending_tasks(hba) ||
+-		    hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL)
+-			return;
+-	}
+-
+-	hba->clk_gating.state = REQ_CLKS_OFF;
+-	trace_ufshcd_clk_gating(hba, hba->clk_gating.state);
+-	queue_delayed_work(hba->clk_gating.clk_gating_workq,
+-			   &hba->clk_gating.gate_work,
+-			   msecs_to_jiffies(hba->clk_gating.delay_ms));
+-}
++static void __ufshcd_release(struct ufs_hba *hba)
++{
++	lockdep_assert_held(&hba->clk_gating.lock);
++
++	if (!ufshcd_is_clkgating_allowed(hba))
++		return;
++
++	hba->clk_gating.active_reqs--;
++
++	if (hba->clk_gating.active_reqs || hba->clk_gating.is_suspended ||
++	    !hba->clk_gating.is_initialized ||
++	    hba->clk_gating.state != CLKS_ON)
++		return;
++
++	scoped_guard(spinlock_irqsave, hba->host->host_lock) {
++		if (ufshcd_has_pending_tasks(hba) ||
++		    hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL)
++			return;
++	}
++
++	hba->clk_gating.state = REQ_CLKS_OFF;
++	trace_ufshcd_clk_gating(hba, hba->clk_gating.state);
++	queue_delayed_work(hba->clk_gating.clk_gating_workq,
++			   &hba->clk_gating.gate_work,
++			   msecs_to_jiffies(hba->clk_gating.delay_ms));
++}
+ 
+ void ufshcd_release(struct ufs_hba *hba)
+ {
+@@ -10004,11 +10027,12 @@
+ }
+ #endif /* CONFIG_PM */
+ 
+-static void ufshcd_hba_vreg_set_lpm(struct ufs_hba *hba)
+-{
+-	if (ufshcd_is_link_off(hba) || ufshcd_can_aggressive_pc(hba))
+-		ufshcd_setup_hba_vreg(hba, false);
+-}
++static int ufshcd_hba_vreg_set_lpm(struct ufs_hba *hba)
++{
++	if (ufshcd_is_link_off(hba) || ufshcd_can_aggressive_pc(hba))
++		return ufshcd_setup_hba_vreg(hba, false);
++	return 0;
++}
+ 
+ static int ufshcd_hba_vreg_set_hpm(struct ufs_hba *hba)
+ {
