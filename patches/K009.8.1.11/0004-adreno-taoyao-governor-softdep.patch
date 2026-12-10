@@ -1,0 +1,15 @@
+diff --git a/techpack/graphics/adreno.c b/techpack/graphics/adreno.c
+--- a/techpack/graphics/adreno.c
++++ b/techpack/graphics/adreno.c
+@@ -4382,6 +4382,10 @@
+ MODULE_DESCRIPTION("3D Graphics driver");
+ MODULE_LICENSE("GPL v2");
+-MODULE_SOFTDEP("pre: arm_smmu nvmem_qfprom socinfo governor_msm_adreno_tz governor_gpubw_mon governor_msm_adreno_ro");
++#if defined(CONFIG_MACH_XIAOMI_TAOYAO) && IS_ENABLED(CONFIG_DEVFREQ_GOV_QCOM_ADRENO_TZ)
++MODULE_SOFTDEP("pre: arm_smmu nvmem_qfprom socinfo governor_msm_adreno_tz governor_gpubw_mon");
++#else
++MODULE_SOFTDEP("pre: arm_smmu nvmem_qfprom socinfo governor_msm_adreno_tz governor_gpubw_mon governor_msm_adreno_ro");
++#endif
+ #if (KERNEL_VERSION(6, 13, 0) <= LINUX_VERSION_CODE)
+ MODULE_IMPORT_NS("DMA_BUF");
+ #elif (KERNEL_VERSION(5, 18, 0) <= LINUX_VERSION_CODE)
