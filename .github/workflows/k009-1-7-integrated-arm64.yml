@@ -3,6 +3,10 @@
 name: K009.1.7 TAOYAO 26-patch ARM64 review build
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-1-7-integrated-arm64.yml'
 permissions:
   contents: read
 concurrency:
