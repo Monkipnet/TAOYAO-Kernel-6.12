@@ -43,7 +43,7 @@ static void unlock(int *l){assert(l&&*l);*l=0;}
 struct scope {int *l;};
 static struct scope acquire(int *l){lock(l);return (struct scope){l};}
 static void release_scope(struct scope *s){if(s->l){unlock(s->l);s->l=NULL;}}
-#define scoped_guard(type,l) for(struct scope s __attribute__((cleanup(release_scope)))=acquire(l);s.l;release_scope(&s))
+#define scoped_guard(type,lockptr) for(struct scope s __attribute__((cleanup(release_scope)))=acquire(lockptr);s.l;release_scope(&s))
 #define spin_lock_irqsave(l,f) do{lock(l);(f)=0;}while(0)
 #define spin_unlock_irqrestore(l,f) do{unlock(l);(void)(f);}while(0)
 #define lockdep_assert_held(l) assert(*(l))
