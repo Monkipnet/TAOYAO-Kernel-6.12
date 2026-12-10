@@ -1,0 +1,27 @@
+name: Kernel runner preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/runner-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check runner
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          uname -sm > reports/runner.txt
+          git --version >> reports/runner.txt
+          python3 --version >> reports/runner.txt
+          printf 'runner_started=true\n' >> reports/runner.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-preflight
+          path: reports/runner.txt
+          retention-days: 7
