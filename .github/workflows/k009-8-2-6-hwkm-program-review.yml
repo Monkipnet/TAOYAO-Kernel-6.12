@@ -1,0 +1,54 @@
+name: K009.8.2.6 HWKM programming cleanup review
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-6-hwkm-program-review.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 9302c40b49a1a69c44a57a3e050d18380272a644
+          persist-credentials: false
+      - name: Fetch exact source and apply both review patches
+        run: |
+          set -euo pipefail
+          mkdir -p review/drivers/soc/qcom reports
+          cd review
+          git init -q
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/soc/qcom/hwkm.c -o drivers/soc/qcom/hwkm.c
+          test "$(git hash-object drivers/soc/qcom/hwkm.c)" = d89868e8508d308b543e17e8138fc6da3df27ab3
+          git add drivers/soc/qcom/hwkm.c
+          p=../patches/K009.8.2.4/0005-hwkm-v1-readiness-and-secret-errors.patch
+          test "$(git hash-object "$p")" = 341c06fda00e44ffafa071f9b5d9495162c0e313
+          git apply --index --check "$p"
+          git apply --index "$p"
+          test "$(git hash-object drivers/soc/qcom/hwkm.c)" = fbe110f27833b6fc08fc66a69e93a4755c633e98
+          p=../patches/K009.8.2.6/0006-hwkm-v1-programming-cleanup.patch
+          test "$(git hash-object "$p")" = 89cafbfa6fa3f1aff0f9f4099fb1b0133a339071
+          git apply --index --check "$p"
+          git apply --index "$p"
+          git diff --cached --check
+          git hash-object drivers/soc/qcom/hwkm.c > ../reports/patched-blob.txt
+          touch ../reports/patch-apply.pass
+      - name: Run exact host programming and derivation tests
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_6_hwkm_program_test.py review/drivers/soc/qcom/hwkm.c | tee reports/program-tests.log
+          grep -Fx '13 programming host checks PASS; no hardware or kernel compilation' reports/program-tests.log
+          python3 tools/k009_8_2_4_hwkm_fault_test.py review/drivers/soc/qcom/hwkm.c | tee reports/derive-tests.log
+          grep -Fx '19 host checks PASS; no hardware or kernel compilation' reports/derive-tests.log
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.6-HWKM-program-review-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
