@@ -1,0 +1,534 @@
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -456,6 +456,42 @@
+ 	return -ENOMEM;
+ }
+ 
++/* Admission lock covers queueing only; never wait for a worker under it. */
++static void ufs_qcom_qos_barrier(struct ufs_qcom_host *host,
++				int suspended, int blocked, bool stopping)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&host->qos_admission_lock, flags);
++	if (stopping)
++		host->qos_stopping = true;
++	if (!host->qos_stopping) {
++		if (suspended >= 0)
++			host->qos_suspended = suspended;
++		if (blocked >= 0)
++			host->qos_blocked = blocked;
++	}
++	spin_unlock_irqrestore(&host->qos_admission_lock, flags);
++}
++
++static bool ufs_qcom_qos_admitted(struct ufs_qcom_host *host)
++{
++	return !host->qos_stopping && !host->qos_suspended &&
++		!host->qos_blocked && host->ufs_qos && host->ufs_qos->workq;
++}
++
++static void ufs_qcom_queue_freq_work(struct ufs_qcom_host *host)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&host->qos_admission_lock, flags);
++	if (ufs_qcom_qos_admitted(host) && !host->cpufreq_dis &&
++	    !atomic_read(&host->therm_mitigation))
++		queue_delayed_work(host->ufs_qos->workq, &host->fwork,
++				   msecs_to_jiffies(host->boost_monitor_timer));
++	spin_unlock_irqrestore(&host->qos_admission_lock, flags);
++}
++
+ static inline void cancel_dwork_unvote_cpufreq(struct ufs_hba *hba)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+@@ -1947,8 +1983,7 @@
+ 	if (host->dbg_en)
+ 		trace_ufs_fwork(cur_thres, host->cur_freq_vote, false);
+ 
+-	queue_delayed_work(host->ufs_qos->workq, &host->fwork,
+-			   msecs_to_jiffies(host->boost_monitor_timer));
++	ufs_qcom_queue_freq_work(host);
+ }
+ 
+ static int add_group_qos(struct qos_cpu_group *qcg, enum constraint type)
+@@ -1974,20 +2009,20 @@
+ 
+ static int remove_group_qos(struct qos_cpu_group *qcg)
+ {
+-	int err, cpu;
+-	struct dev_pm_qos_request *qos_req = qcg->qos_req;
+-
+-	for_each_cpu(cpu, &qcg->mask) {
+-		if (!dev_pm_qos_request_active(qos_req)) {
+-			qos_req++;
+-			continue;
+-		}
+-		err = dev_pm_qos_remove_request(qos_req);
+-		if (err < 0)
+-			return err;
+-		qos_req++;
+-	}
+-	return 0;
++	int err, cpu, first_err = 0;
++	struct dev_pm_qos_request *qos_req = qcg->qos_req;
++
++	for_each_cpu(cpu, &qcg->mask) {
++		if (!dev_pm_qos_request_active(qos_req)) {
++			qos_req++;
++			continue;
++		}
++		err = dev_pm_qos_remove_request(qos_req);
++		if (err < 0 && !first_err)
++			first_err = err;
++		qos_req++;
++	}
++	return first_err;
+ }
+ 
+ static void ufs_qcom_device_reset_ctrl(struct ufs_hba *hba, bool asserted)
+@@ -2030,63 +2065,70 @@
+ 	enum ufs_notify_change_status status)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+-	int err = 0;
+-
+-	if (status == PRE_CHANGE)
+-		return 0;
+-
+-	/*
+-	 * If UniPro link is not active or OFF, PHY ref_clk, main PHY
+-	 * analog power rail and low noise analog power rail for PLL
+-	 * can be switched off. Otherwise, If UniPro link is active,
+-	 * keep UFS_PHY_GDSC and UFS_PHY_MEM_GDSC always on.
+-	 */
+-	if (!ufs_qcom_is_link_active(hba)) {
+-		ufs_qcom_disable_lane_clks(host);
+-		if (host->vddp_ref_clk && ufs_qcom_is_link_off(hba))
+-			err = ufs_qcom_disable_vreg(hba->dev,
+-					host->vddp_ref_clk);
+-		if (host->parent_vreg && !ufshcd_is_ufs_dev_active(hba) &&
+-				!hba->auto_bkops_enabled)
+-			ufs_qcom_disable_vreg(hba->dev, host->parent_vreg);
+-		if (!err)
+-			err = ufs_qcom_unvote_qos_all(hba);
+-
+-		if (!host->phy_retention)
+-			ufs_qcom_genpd_setup(hba, false, true);
+-
+-	} else {
+-		ufs_qcom_genpd_setup(hba, true, true);
+-	}
+-
+-	/*
+-	 * Apply shared ICE workaround: arm the vdd_hba power-collapse flag so
+-	 * it is handled on hibern8 exit. Only for hw v5.0/v5.1 with genpd, when
+-	 * the link is in hibern8 and a non-static allocation algorithm is used.
+-	 */
+-	if (ufs_qcom_is_link_hibern8(hba) &&
+-	    host->chosen_algo != STATIC_ALLOC_ALG1 &&
+-	    host->hw_ver.major == 5 && host->hw_ver.minor <= 1 &&
+-	    ufs_qcom_is_genpd_supported(hba))
+-		host->vdd_hba_pc = true;
+-
+-	if (!err && ufs_qcom_is_link_off(hba) && host->device_reset)
+-		ufs_qcom_device_reset_ctrl(hba, true);
+-
+-	/* put a proxy vote on UFS VCCQ LDO in shutdown case */
+-	if (pm_op == UFS_SHUTDOWN_PM)
+-		ufs_qcom_enable_vccq_proxy_vote(hba);
+-
+-	ufs_qcom_log_str(host, "&,%d,%d,%d,%d,%d,%d\n",
+-			pm_op, hba->rpm_lvl, hba->spm_lvl, hba->uic_link_state,
+-			hba->curr_dev_pwr_mode, err);
+-	if (host->dbg_en)
+-		trace_ufs_qcom_suspend(dev_name(hba->dev), pm_op, hba->rpm_lvl,
+-			hba->spm_lvl, hba->uic_link_state,
+-			hba->curr_dev_pwr_mode, err);
+-
+-	cancel_dwork_unvote_cpufreq(hba);
+-	ufs_qcom_ice_suspend(host);
++	int err = 0, qos_err;
++
++	if (status == PRE_CHANGE)
++		return 0;
++
++	ufs_qcom_qos_barrier(host, true, -1, false);
++	cancel_dwork_unvote_cpufreq(hba);
++	qos_err = ufs_qcom_unvote_qos_all(hba);
++
++	/*
++	 * If UniPro link is not active or OFF, PHY ref_clk, main PHY
++	 * analog power rail and low noise analog power rail for PLL
++	 * can be switched off. Otherwise, If UniPro link is active,
++	 * keep UFS_PHY_GDSC and UFS_PHY_MEM_GDSC always on.
++	 */
++	if (!ufs_qcom_is_link_active(hba)) {
++		ufs_qcom_disable_lane_clks(host);
++		if (host->vddp_ref_clk && ufs_qcom_is_link_off(hba))
++			err = ufs_qcom_disable_vreg(hba->dev,
++					host->vddp_ref_clk);
++		if (host->parent_vreg && !ufshcd_is_ufs_dev_active(hba) &&
++				!hba->auto_bkops_enabled)
++			ufs_qcom_disable_vreg(hba->dev, host->parent_vreg);
++
++		if (!host->phy_retention)
++			ufs_qcom_genpd_setup(hba, false, true);
++
++	} else {
++		ufs_qcom_genpd_setup(hba, true, true);
++	}
++
++	/*
++	 * Apply shared ICE workaround: arm the vdd_hba power-collapse flag so
++	 * it is handled on hibern8 exit. Only for hw v5.0/v5.1 with genpd, when
++	 * the link is in hibern8 and a non-static allocation algorithm is used.
++	 */
++	if (ufs_qcom_is_link_hibern8(hba) &&
++	    host->chosen_algo != STATIC_ALLOC_ALG1 &&
++	    host->hw_ver.major == 5 && host->hw_ver.minor <= 1 &&
++	    ufs_qcom_is_genpd_supported(hba))
++		host->vdd_hba_pc = true;
++
++	if (!err && ufs_qcom_is_link_off(hba) && host->device_reset)
++		ufs_qcom_device_reset_ctrl(hba, true);
++
++	/* put a proxy vote on UFS VCCQ LDO in shutdown case */
++	if (pm_op == UFS_SHUTDOWN_PM)
++		ufs_qcom_enable_vccq_proxy_vote(hba);
++
++	ufs_qcom_log_str(host, "&,%d,%d,%d,%d,%d,%d\n",
++			pm_op, hba->rpm_lvl, hba->spm_lvl, hba->uic_link_state,
++			hba->curr_dev_pwr_mode, err);
++	if (host->dbg_en)
++		trace_ufs_qcom_suspend(dev_name(hba->dev), pm_op, hba->rpm_lvl,
++			hba->spm_lvl, hba->uic_link_state,
++			hba->curr_dev_pwr_mode, err);
++
++	ufs_qcom_ice_suspend(host);
++	if (!err)
++		err = qos_err;
++	if (err) {
++		ufs_qcom_qos_barrier(host, false, -1, false);
++		ufs_qcom_queue_freq_work(host);
++	}
+ 
+ 	return err;
+ }
+@@ -2180,6 +2222,8 @@
+ 		trace_ufs_qcom_resume(dev_name(hba->dev), pm_op, hba->rpm_lvl, hba->spm_lvl,
+ 				hba->uic_link_state, hba->curr_dev_pwr_mode, err);
+ 
++	ufs_qcom_qos_barrier(host, false, -1, false);
++	ufs_qcom_queue_freq_work(host);
+ 	return 0;
+ }
+ 
+@@ -2893,44 +2937,42 @@
+ 	case POST_CHANGE:
+ 		atomic_set(&host->clks_on, false);
+ 		if (!on) {
+-			if ((ufs_qcom_is_link_hibern8(hba)) || (ufs_qcom_is_link_off(hba))) {
+-				ufs_qcom_phy_set_src_clk_h8_enter(phy);
+-				/*
+-				 * As XO is set to the source of lane clocks, hence
+-				 * disable lane clocks to unvote on XO and allow XO shutdown
+-				 */
+-				ufs_qcom_disable_lane_clks(host);
+-			}
+-
+-			err = ufs_qcom_icc_set_bw(host, ufs_qcom_bw_table[MODE_MIN][0][0].mem_bw,
+-				ufs_qcom_bw_table[MODE_MIN][0][0].cfg_bw);
+-
+-			/* Finish independent cleanup; never hide the first failure. */
+-			qos_err = ufs_qcom_unvote_qos_all(hba);
+-			if (!err)
+-				err = qos_err;
+-			cancel_dwork_unvote_cpufreq(hba);
+-			idle_start = ktime_get();
+-		} else {
+-			err = ufs_qcom_phy_power_on(hba);
+-			if (err) {
+-				dev_err(hba->dev, "%s: phy power on failed, ret = %d\n",
+-						 __func__, err);
+-				return err;
+-			}
+-
+-			if (ufshcd_is_hs_mode(&hba->pwr_info))
+-				ufs_qcom_dev_ref_clk_ctrl(host, true);
+-
+-			for (mode = 0; mode < UFS_QCOM_BER_MODE_MAX; mode++)
+-				idle_time[mode] += ktime_to_ms(ktime_sub(ktime_get(),
+-									idle_start));
+-
+-			if (!host->cpufreq_dis && !atomic_read(&host->therm_mitigation) &&
+-			    host->ufs_qos) {
+-				queue_delayed_work(host->ufs_qos->workq, &host->fwork,
+-						   msecs_to_jiffies(host->boost_monitor_timer));
+-			}
++			ufs_qcom_qos_barrier(host, -1, true, false);
++			if ((ufs_qcom_is_link_hibern8(hba)) || (ufs_qcom_is_link_off(hba))) {
++				ufs_qcom_phy_set_src_clk_h8_enter(phy);
++				/*
++				 * As XO is set to the source of lane clocks, hence
++				 * disable lane clocks to unvote on XO and allow XO shutdown
++				 */
++				ufs_qcom_disable_lane_clks(host);
++			}
++
++			err = ufs_qcom_icc_set_bw(host, ufs_qcom_bw_table[MODE_MIN][0][0].mem_bw,
++				ufs_qcom_bw_table[MODE_MIN][0][0].cfg_bw);
++
++			/* Finish independent cleanup; never hide the first failure. */
++			qos_err = ufs_qcom_unvote_qos_all(hba);
++			if (!err)
++				err = qos_err;
++			cancel_dwork_unvote_cpufreq(hba);
++			idle_start = ktime_get();
++		} else {
++			err = ufs_qcom_phy_power_on(hba);
++			if (err) {
++				dev_err(hba->dev, "%s: phy power on failed, ret = %d\n",
++						 __func__, err);
++				return err;
++			}
++
++			if (ufshcd_is_hs_mode(&hba->pwr_info))
++				ufs_qcom_dev_ref_clk_ctrl(host, true);
++
++			for (mode = 0; mode < UFS_QCOM_BER_MODE_MAX; mode++)
++				idle_time[mode] += ktime_to_ms(ktime_sub(ktime_get(),
++									idle_start));
++
++			ufs_qcom_qos_barrier(host, -1, false, false);
++			ufs_qcom_queue_freq_work(host);
+ 		}
+ 		if (!err)
+ 			atomic_set(&host->clks_on, on);
+@@ -3122,25 +3164,29 @@
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+ 	struct qos_cpu_group *qcg;
+ 	int cpu;
+-
+-	if (!host->ufs_qos)
+-		return;
+-	cpu = tag_to_cpu(hba, tag);
+-	if (cpu < 0)
+-		return;
+-	qcg = cpu_to_group(host->ufs_qos, cpu);
+-	if (!qcg)
+-		return;
+-
+-	if (qcg->perf_core && !host->cpufreq_dis)
+-		atomic_inc(&host->num_reqs_threshold);
+-
+-	if (READ_ONCE(qcg->voted) && !READ_ONCE(qcg->vote_dirty)) {
+-		dev_dbg(qcg->host->hba->dev, "%s: qcg: %p | Mask: 0x%lx - Already voted - return\n",
+-			__func__, qcg, qcg->mask.bits[0]);
+-		return;
+-	}
+-	queue_work(host->ufs_qos->workq, &qcg->vwork);
++	unsigned long flags;
++
++	if (!host->ufs_qos)
++		return;
++	cpu = tag_to_cpu(hba, tag);
++	if (cpu < 0)
++		return;
++	qcg = cpu_to_group(host->ufs_qos, cpu);
++	if (!qcg)
++		return;
++
++	if (qcg->perf_core && !host->cpufreq_dis)
++		atomic_inc(&host->num_reqs_threshold);
++
++	if (READ_ONCE(qcg->voted) && !READ_ONCE(qcg->vote_dirty)) {
++		dev_dbg(qcg->host->hba->dev, "%s: qcg: %p | Mask: 0x%lx - Already voted - return\n",
++			__func__, qcg, qcg->mask.bits[0]);
++		return;
++	}
++	spin_lock_irqsave(&host->qos_admission_lock, flags);
++	if (ufs_qcom_qos_admitted(host))
++		queue_work(host->ufs_qos->workq, &qcg->vwork);
++	spin_unlock_irqrestore(&host->qos_admission_lock, flags);
+ 	dev_dbg(hba->dev, "Queued QoS work- cpu: %d\n", cpu);
+ }
+ 
+@@ -3170,42 +3216,41 @@
+ 					GFP_KERNEL);
+ 		if (!qcg->qos_req) {
+ 			err = -ENOMEM;
+-			if (!i)
+-				return err;
+-			goto free_mem;
+-		}
+-		dev_dbg(dev, "%s: qcg: %p | mask: 0x%lx | mask-wt: %d | qos_req: %p\n",
+-			__func__, qcg, qcg->mask.bits[0], cpumask_weight(&qcg->mask),
+-			qcg->qos_req);
+-		err = add_group_qos(qcg, S32_MAX);
+-		if (err < 0) {
+-			dev_err(dev, "Fail (%d) add qos-req: grp-%d\n",
+-				err, i);
+-			if (!i) {
+-				kfree(qcg->qos_req);
+-				return err;
+-			}
+-			goto free_mem;
+-		}
+-		mutex_init(&qcg->vote_lock);
+-		qcg->curr_vote = S32_MAX;
+-		INIT_WORK(&qcg->vwork, ufs_qcom_vote_work);
+-	}
+-
+-	qr->workq = create_singlethread_workqueue("qc_ufs_qos_swq");
+-	if (qr->workq) {
+-		if (!host->cpufreq_dis) {
+-			INIT_DELAYED_WORK(&host->fwork, ufs_qcom_cpufreq_dwork);
+-			ufs_qcom_try_cpufreq_qos_init(host);
+-		}
+-		return 0;
+-	}
+-	err = -1;
+-	qcg--;
+-free_mem:
+-	while (i--) {
+-		kfree(qcg->qos_req);
+-		qcg--;
++			goto free_mem;
++		}
++		dev_dbg(dev, "%s: qcg: %p | mask: 0x%lx | mask-wt: %d | qos_req: %p\n",
++			__func__, qcg, qcg->mask.bits[0], cpumask_weight(&qcg->mask),
++			qcg->qos_req);
++		err = add_group_qos(qcg, S32_MAX);
++		if (err < 0) {
++			dev_err(dev, "Fail (%d) add qos-req: grp-%d\n", err, i);
++			goto free_mem;
++		}
++		mutex_init(&qcg->vote_lock);
++		qcg->curr_vote = S32_MAX;
++		INIT_WORK(&qcg->vwork, ufs_qcom_vote_work);
++	}
++
++	qr->workq = create_singlethread_workqueue("qc_ufs_qos_swq");
++	if (qr->workq) {
++		if (!host->cpufreq_dis) {
++			INIT_DELAYED_WORK(&host->fwork, ufs_qcom_cpufreq_dwork);
++			ufs_qcom_try_cpufreq_qos_init(host);
++		}
++		return 0;
++	}
++	err = -ENOMEM;
++free_mem:
++	/* Includes the partially registered current group. */
++	for (i = 0, qcg = qr->qcg; i < qr->num_groups; i++, qcg++) {
++		if (!qcg->qos_req)
++			continue;
++		if (remove_group_qos(qcg)) {
++			dev_err(dev, "QoS cleanup failed; retaining request storage\n");
++			continue;
++		}
++		kfree(qcg->qos_req);
++		qcg->qos_req = NULL;
+ 	}
+ 	return err;
+ }
+@@ -3270,27 +3315,26 @@
+ 		if (err <= 0) {
+ 			dev_err(dev, "1 vote is needed, bailing out: %d\n",
+ 				err);
+-			goto out_err;
+-		}
+-		qcg->votes = kmalloc(sizeof(*qcg->votes) * err, GFP_KERNEL);
+-		if (!qcg->votes)
+-			goto out_err;
+-		for (i = 0; i < err; i++) {
+-			if (of_property_read_u32_index(group_node, "vote", i,
+-						       &qcg->votes[i]))
+-				goto out_vote_err;
+-		}
+-		dev_dbg(dev, "%s: qcg: %p\n", __func__, qcg);
+-		qcg->host = host;
+-		++qcg;
+-	}
+-	if (ufs_qcom_setup_qos(hba))
+-		goto out_vote_err;
+-	return;
+-out_vote_err:
+-	for (i = 0, qcg = qr->qcg; i < qr->num_groups; i++, qcg++)
+-		kfree(qcg->votes);
+-out_err:
++			goto out_vote_err;
++		}
++		qcg->votes = kmalloc(sizeof(*qcg->votes) * err, GFP_KERNEL);
++		if (!qcg->votes)
++			goto out_vote_err;
++		for (i = 0; i < err; i++) {
++			if (of_property_read_u32_index(group_node, "vote", i,
++						       &qcg->votes[i]))
++				goto out_vote_err;
++		}
++		dev_dbg(dev, "%s: qcg: %p\n", __func__, qcg);
++		qcg->host = host;
++		++qcg;
++	}
++	if (ufs_qcom_setup_qos(hba))
++		goto out_vote_err;
++	return;
++out_vote_err:
++	for (i = 0, qcg = qr->qcg; i < qr->num_groups; i++, qcg++)
++		kfree(qcg->votes);
+ 	host->cpufreq_dis = true;
+ 	kfree(qr->qcg);
+ 	kfree(qr);
+@@ -4100,6 +4144,7 @@
+ 	if (!host)
+ 		return -ENOMEM;
+ 	mutex_init(&host->icc_vote_lock);
++	spin_lock_init(&host->qos_admission_lock);
+ 
+ 	/* Make a two way bind between the qcom host and the hba */
+ 	host->hba = hba;
+@@ -4521,10 +4566,8 @@
+ 	} else {
+ 		if (scale_up) {
+ 			err = ufs_qcom_clk_scale_up_post_change(hba);
+-			if (!host->cpufreq_dis && !atomic_read(&host->therm_mitigation) &&
+-			    host->ufs_qos)
+-				queue_delayed_work(host->ufs_qos->workq, &host->fwork,
+-						   msecs_to_jiffies(host->boost_monitor_timer));
++			if (!err)
++				ufs_qcom_queue_freq_work(host);
+ 		} else {
+ 			err = ufs_qcom_clk_scale_down_post_change(hba, target_freq);
+ 		}
+@@ -6568,8 +6611,12 @@
+ 		qcg = r->qcg;
+ 
+ 		pm_runtime_get_sync(&(pdev)->dev);
+-		for (i = 0; i < r->num_groups; i++, qcg++)
+-			remove_group_qos(qcg);
++		ufs_qcom_qos_barrier(host, true, true, true);
++		cancel_dwork_unvote_cpufreq(hba);
++		for (i = 0; i < r->num_groups; i++, qcg++) {
++			cancel_work_sync(&qcg->vwork);
++			remove_group_qos(qcg);
++		}
+ 	}
+ 	if (msm_minidump_enabled())
+ 		atomic_notifier_chain_unregister(&panic_notifier_list,
+diff --git a/drivers/ufs/host/ufs-qcom.h b/drivers/ufs/host/ufs-qcom.h
+--- a/drivers/ufs/host/ufs-qcom.h
++++ b/drivers/ufs/host/ufs-qcom.h
+@@ -620,6 +620,10 @@
+ 	u32 icc_peak_vote;
+ 	bool freq_vote_dirty;
+ 	bool freq_vote_target;
++	spinlock_t qos_admission_lock;
++	bool qos_suspended;
++	bool qos_blocked;
++	bool qos_stopping;
+ };
+ 
+ static inline u32
