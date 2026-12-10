@@ -1,0 +1,67 @@
+name: K009.8.2.8 UFS checked replay review
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-8-ufs-replay-review.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: cf40e6a31604b8db134f2c4c295b27a7d0fb3777
+          persist-credentials: false
+      - name: Check pinned source and apply cache and replay patches
+        run: |
+          set -euo pipefail
+          mkdir -p review reports
+          cd review
+          git init -q
+          mkdir -p "$(dirname 'block/blk-crypto-profile.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/block/blk-crypto-profile.c' -o 'block/blk-crypto-profile.c'
+          test "$(git hash-object 'block/blk-crypto-profile.c')" = b516795984e7d4c3accab773576840db1e47651e
+          mkdir -p "$(dirname 'include/linux/blk-crypto-profile.h')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/include/linux/blk-crypto-profile.h' -o 'include/linux/blk-crypto-profile.h'
+          test "$(git hash-object 'include/linux/blk-crypto-profile.h')" = 229287a7f451f11928d8420294f0b550bd303e76
+          mkdir -p "$(dirname 'drivers/ufs/core/ufshcd-crypto.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/core/ufshcd-crypto.c' -o 'drivers/ufs/core/ufshcd-crypto.c'
+          test "$(git hash-object 'drivers/ufs/core/ufshcd-crypto.c')" = 439c29a1a3801784da858432b9a57163445eb3d0
+          mkdir -p "$(dirname 'drivers/ufs/core/ufshcd-crypto.h')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/core/ufshcd-crypto.h' -o 'drivers/ufs/core/ufshcd-crypto.h'
+          test "$(git hash-object 'drivers/ufs/core/ufshcd-crypto.h')" = b438730af5d651fa3b510b88d8be5167d65fef09
+          mkdir -p "$(dirname 'drivers/ufs/core/ufshcd.c')"
+          curl --fail --silent --show-error --retry 3 --max-time 90 'https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/core/ufshcd.c' -o 'drivers/ufs/core/ufshcd.c'
+          test "$(git hash-object 'drivers/ufs/core/ufshcd.c')" = 4ecab2e4e586dd152db411d06a7e287c94f305a8
+          git add .
+          p=../patches/K009.8.2.7/0007-blk-crypto-invalidate-failed-idle-replacement.patch
+          test "$(git hash-object "$p")" = d245c9b78fe071299a9050ffbe03bf93cf437d79
+          git apply --index --check "$p"
+          git apply --index "$p"
+          p=../patches/K009.8.2.8/0008-ufs-checked-key-reprogramming.patch
+          test "$(git hash-object "$p")" = 039c78c200a21476d5a009aad08f66a75c2b844e
+          git apply --index --check "$p"
+          git apply --index "$p"
+          git diff --cached --check
+          git diff --cached --name-only > ../reports/changed-paths.txt
+          git ls-files -s > ../reports/patched-blobs.txt
+          touch ../reports/patch-apply.pass
+      - name: Test actual patched functions with host mocks
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_8_ufs_replay_test.py review | tee reports/replay-tests.log
+          grep -Fx '12 UFS replay host checks PASS; no hardware or kernel compilation' reports/replay-tests.log
+          python3 tools/k009_8_2_7_keyslot_cache_test.py review/block/blk-crypto-profile.c | tee reports/cache-tests.log
+          grep -Fx '8 cache host checks PASS; no hardware or kernel compilation' reports/cache-tests.log
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.8-UFS-replay-review-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
