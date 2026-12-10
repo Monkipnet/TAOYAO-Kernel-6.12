@@ -1,0 +1,61 @@
+name: K009.8.1.17 Independent candidate acceptance
+on:
+  workflow_run:
+    workflows: ['K009.1.4 TAOYAO patched signed module candidate']
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.id == 48515723469 && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6bf14a68c3efc3e2ec15fc4197323a4395d68556
+          persist-credentials: false
+      - name: Retrieve exact successful candidate metadata and artifact ZIPs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p acceptance downloads
+          gh api repos/Monkipnet/TAOYAO-Kernel-6.12/actions/runs/48515723469 > acceptance/run.json
+          jq -e '.id == 48515723469 and .head_sha == "6eadc8427478feee80132d4cd171ae37f9c559d0" and .head_branch == "main" and .event == "push" and .status == "completed" and .conclusion == "success"' acceptance/run.json >/dev/null
+          gh api repos/Monkipnet/TAOYAO-Kernel-6.12/actions/runs/48515723469/artifacts > acceptance/artifacts.json
+          for kind in reports binaries; do
+            name="K009.1.4-6.12.96-taoyao-${kind}-NOT-FLASHABLE"
+            row=$(jq -ce --arg name "$name" '[.artifacts[] | select(.name == $name and .expired == false)] | if length == 1 then .[0] else error("artifact inventory") end' acceptance/artifacts.json)
+            id=$(jq -er '.id' <<<"$row")
+            digest=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$")) | sub("^sha256:";"")' <<<"$row")
+            gh api "repos/Monkipnet/TAOYAO-Kernel-6.12/actions/artifacts/$id/zip" > "downloads/$kind.zip"
+            printf '%s  %s\n' "$digest" "downloads/$kind.zip" | sha256sum -c -
+            printf '%s\n' "$digest" > "downloads/$kind.sha"
+          done
+      - name: Install verification tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends kmod zstd binutils openssl
+      - name: Extract verified allowlisted archives
+        run: |
+          python3 tools/k009_8_1_17_extract.py --report-zip downloads/reports.zip --binary-zip downloads/binaries.zip --report-sha "$(cat downloads/reports.sha)" --binary-sha "$(cat downloads/binaries.sha)" --out extracted
+          cp extracted/extraction.json acceptance/
+      - name: Independently verify ELF CRC, dependencies and signatures
+        run: |
+          set -uo pipefail
+          abi=0
+          sig=0
+          python3 tools/k009_8_1_15_module_gate.py --root extracted/raw --manifest extracted/reports/binary-manifest.json --output acceptance/module-gate.json --require-pass || abi=$?
+          python3 tools/k009_8_1_16_signed_artifact_gate.py --raw extracted/raw --signed extracted/signed --manifest extracted/reports/binary-manifest.json --inventory extracted/reports/signed-module-inventory.json --public extracted/reports/module-signing-public.x509 --output acceptance/signature-gate.json || sig=$?
+          jq -n --argjson abi "$abi" --argjson sig "$sig" '{abi_exit:$abi,signature_exit:$sig,flash_ready:false,runtime_verified:false}' > acceptance/result.json
+          test "$abi" -eq 0 && test "$sig" -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.1.17-acceptance-NOT-FLASHABLE
+          path: acceptance/
+          if-no-files-found: error
+          retention-days: 14
