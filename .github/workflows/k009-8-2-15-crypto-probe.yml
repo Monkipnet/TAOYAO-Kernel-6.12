@@ -1,0 +1,53 @@
+name: K009.8.2.15 required HWKM probe review
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-15-crypto-probe.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b93f7f5103ba4971619351cb42b901b79ac1f945
+          persist-credentials: false
+      - name: Verify exact host source and sequential patches
+        run: |
+          set -euo pipefail
+          mkdir -p review/drivers/ufs/host reports
+          cd review
+          git init -q
+          curl --fail --silent --show-error --retry 3 --max-time 90 https://raw.githubusercontent.com/Meddax/taoyao-kernel-6.12/3a368eee1e16fc9193cb7c29ddf35577b4849959/drivers/ufs/host/ufs-qcom.c -o drivers/ufs/host/ufs-qcom.c
+          test "$(git hash-object drivers/ufs/host/ufs-qcom.c)" = f2c443d79d09eeb5ae4e1a19b2d4cc30e294aabf
+          git add .
+          git -c user.name=CI -c user.email=ci@example.invalid commit -qm baseline
+          p=../patches/K009.8.2.9/0009-ufs-ice-hce-error-propagation.patch
+          test "$(git hash-object "$p")" = 7b92c6390d35211bc74edcc1c0c135e59bfd351e
+          git apply --include=drivers/ufs/host/ufs-qcom.c --index --check "$p"
+          git apply --include=drivers/ufs/host/ufs-qcom.c --index "$p"
+          test "$(git hash-object drivers/ufs/host/ufs-qcom.c)" = 985937d812c91af39315bb830b67dd2f45555741
+          p=../patches/K009.8.2.15/0013-ufs-required-hwkm-probe-errors.patch
+          test "$(git hash-object "$p")" = 33a1b1d572d50e64eceea2710776534f8026e315
+          git apply --index --check "$p"
+          git apply --index "$p"
+          git diff --cached --check
+          git hash-object drivers/ufs/host/ufs-qcom.c > ../reports/patched-blob.txt
+          touch ../reports/patch-apply.pass
+      - name: Exercise exact probe functions with host mocks
+        run: |
+          set -euo pipefail
+          python3 tools/k009_8_2_15_crypto_probe_test.py review/drivers/ufs/host/ufs-qcom.c | tee reports/probe-tests.log
+          grep -Fx '13 crypto probe host checks PASS; no hardware or kernel compilation' reports/probe-tests.log
+          touch reports/host-test.pass
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: K009.8.2.15-crypto-probe-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
