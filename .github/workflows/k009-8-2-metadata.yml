@@ -1,0 +1,78 @@
+name: K009.8.2 Accepted kernel metadata export
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/k009-8-2-metadata.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 6bf14a68c3efc3e2ec15fc4197323a4395d68556
+          persist-credentials: false
+      - name: Retrieve exact successful candidate metadata and artifact ZIPs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p acceptance downloads
+          gh api repos/Monkipnet/TAOYAO-Kernel-6.12/actions/runs/48515723469 > acceptance/run.json
+          jq -e '.id == 48515723469 and .head_sha == "6eadc8427478feee80132d4cd171ae37f9c559d0" and .head_branch == "main" and .event == "push" and .status == "completed" and .conclusion == "success"' acceptance/run.json >/dev/null
+          gh api repos/Monkipnet/TAOYAO-Kernel-6.12/actions/runs/48515723469/artifacts > acceptance/artifacts.json
+          for kind in reports binaries; do
+            name="K009.1.4-6.12.96-taoyao-${kind}-NOT-FLASHABLE"
+            row=$(jq -ce --arg name "$name" '[.artifacts[] | select(.name == $name and .expired == false)] | if length == 1 then .[0] else error("artifact inventory") end' acceptance/artifacts.json)
+            id=$(jq -er '.id' <<<"$row")
+            digest=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$")) | sub("^sha256:";"")' <<<"$row")
+            gh api "repos/Monkipnet/TAOYAO-Kernel-6.12/actions/artifacts/$id/zip" > "downloads/$kind.zip"
+            printf '%s  %s\n' "$digest" "downloads/$kind.zip" | sha256sum -c -
+            printf '%s\n' "$digest" > "downloads/$kind.sha"
+          done
+      - name: Install verification tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends kmod zstd binutils openssl
+      - name: Extract verified allowlisted archives
+        run: |
+          python3 tools/k009_8_1_17_extract.py --report-zip downloads/reports.zip --binary-zip downloads/binaries.zip --report-sha "$(cat downloads/reports.sha)" --binary-sha "$(cat downloads/binaries.sha)" --out extracted
+          cp extracted/extraction.json acceptance/
+      - name: Export only verified module metadata
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,shutil
+          from pathlib import Path
+          raw=Path('extracted/raw'); signed=Path('extracted/signed')
+          out=Path('metadata');out.mkdir()
+          m=json.loads(Path('extracted/reports/binary-manifest.json').read_text())
+          i=json.loads(Path('extracted/reports/signed-module-inventory.json').read_text())
+          def sha(p):
+              with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+          assert sha(Path('downloads/reports.zip'))=='7c66a999992ba71d42e0ac7ac3f7781e074e0eec79b3869ff6276c8f2367fe1e'
+          assert sha(Path('downloads/binaries.zip'))=='35ccfd0263fbb04b006bc6de845b7863b350f1250aff9325b025ec1580374f72'
+          for n in ('modules.builtin','modules.builtin.modinfo','modules.order','Module.symvers','.config'):
+              p=raw/n
+              assert p.stat().st_size==m['files'][n]['bytes'] and sha(p)==m['files'][n]['sha256']
+              shutil.copyfile(p,out/('resolved.config' if n=='.config' else n))
+          for n in ('modules.builtin','modules.builtin.modinfo'):
+              assert sha(signed/n)==i['builtin_sha256'][n]==sha(raw/n)
+          dest=out/'installed-indices';dest.mkdir()
+          allowed={'modules.alias','modules.alias.bin','modules.builtin','modules.builtin.bin','modules.builtin.alias.bin','modules.builtin.modinfo','modules.dep','modules.dep.bin','modules.devname','modules.order','modules.softdep','modules.symbols','modules.symbols.bin','modules.weakdep'}
+          for p in sorted(signed.glob('modules.*')):
+              assert p.is_file() and not p.is_symlink() and p.name in allowed,p
+              shutil.copyfile(p,dest/p.name)
+          (out/'metadata-manifest.json').write_text(json.dumps({'source_run':48515723469,'acceptance_run':48520501215,'release':m['kernelrelease'],'files':{p.relative_to(out).as_posix():{'bytes':p.stat().st_size,'sha256':sha(p)} for p in sorted(out.rglob('*')) if p.is_file()},'flash_ready':False},indent=2)+'\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: K009.8.2-accepted-kernel-metadata-NOT-FLASHABLE
+          path: metadata/
+          if-no-files-found: error
+          retention-days: 14
